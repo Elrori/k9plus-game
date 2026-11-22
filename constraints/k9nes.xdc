@@ -137,6 +137,9 @@ set_property IOSTANDARD LVCMOS33 [get_ports {flash_cs_n flash_mosi flash_miso fl
 set_false_path -to [get_ports {flash_cs_n flash_mosi flash_wp_n flash_hold_n}]
 set_false_path -from [get_ports flash_miso]
 set_property BITSTREAM.CONFIG.CONFIGFALLBACK ENABLE [current_design]
+# Only the ICAP_X0Y0 site is active by default; at X0Y1 the warm-boot
+# commands were silently ignored.
+set_property LOC ICAP_X0Y0 [get_cells -hierarchical -filter {REF_NAME == ICAPE2}]
 
 set_property BITSTREAM.CONFIG.SPI_BUSWIDTH 1 [current_design]
 set_property CONFIG_MODE SPIx1 [current_design]

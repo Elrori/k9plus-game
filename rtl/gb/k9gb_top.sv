@@ -274,7 +274,12 @@ module k9gb_top (
         .rd_data(fl_rd_data), .rd_valid(fl_rd_valid),
         .wr_idx(fl_wr_idx), .wr_data(sd_wr_data)
     );
-    k9_iprog iprog (.clk(clk), .go(iprog_go), .addr(iprog_addr));
+    wire icap_we;
+    wire [3:0] icap_idx;
+    wire [31:0] icap_word;
+    wire [4:0] icap_n;
+    k9_iprog iprog (.clk(clk), .go(iprog_go), .addr(iprog_addr),
+                    .raw_we(icap_we), .raw_idx(icap_idx), .raw_word(icap_word), .raw_n(icap_n));
 
     k9_system #(.CLK_HZ(33_333_333), .BUILD_ID(`K9_BUILD_ID), .CORE_TYPE(8'd2),
                 .MAX_ROM_BYTES(4 * 1024 * 1024)) system (
@@ -294,6 +299,7 @@ module k9gb_top (
         .ps_en, .ps_incdec, .ps_done,
         .fl_go, .fl_op, .fl_addr, .fl_len, .fl_done, .fl_info,
         .fl_rd_data, .fl_rd_valid, .fl_wr_idx, .iprog_go, .iprog_addr,
+        .icap_we, .icap_idx, .icap_word, .icap_n,
         .led
     );
 endmodule

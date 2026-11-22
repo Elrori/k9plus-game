@@ -28,16 +28,17 @@ read_verilog [list \
     [file join $eth axis_gmii_tx.v]]
 
 # MiSTer Gameboy core (unmodified) + hdmi from NESTang
+read_vhdl -vhdl2008 [file join $g gbc_snd.vhd]
 read_vhdl [list \
     [file join $g T80 T80_Pack.vhd] [file join $g T80 T80_ALU.vhd] [file join $g T80 T80_MCode.vhd] \
     [file join $g T80 T80_Reg.vhd] [file join $g T80 T80.vhd] [file join $g T80 GBse.vhd] \
-    [file join $g gbc_snd.vhd] [file join $g speedcontrol.vhd] [file join $g bus_savestates.vhd] \
+    [file join $g speedcontrol.vhd] [file join $g bus_savestates.vhd] \
     [file join $g reg_savestates.vhd] [file join $g gb_statemanager.vhd] [file join $g gb_savestates.vhd]]
 read_verilog -sv [list \
     [file join $g gb.v] [file join $g video.v] [file join $g timer.v] [file join $g sprites.v] \
     [file join $g sprites_extra.v] [file join $g sprites_extra_store.v] [file join $g hdma.v] \
-    [file join $g link.v] [file join $g cheatcodes.sv] [file join $g megaswizzle.sv] [file join $g cart.v] \
-    {*}[glob [file join $g mappers *.v]] {*}[glob [file join $g mappers *.sv]]]
+    [file join $g link.v] [file join $root rtl gb codes_stub.sv] [file join $root build gb_src megaswizzle.sv] [file join $g cart.v] \
+    {*}[glob [file join $g mappers *.v]] {*}[glob [file join $root build gb_src rocket.sv]]]
 read_verilog -sv [list \
     [file join $nt hdmi2 audio_clock_regeneration_packet.sv] [file join $nt hdmi2 audio_info_frame.sv] \
     [file join $nt hdmi2 audio_sample_packet.sv] [file join $nt hdmi2 auxiliary_video_information_info_frame.sv] \

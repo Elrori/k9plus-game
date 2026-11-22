@@ -171,16 +171,24 @@ endmodule
 module k9_iprog (
     input  wire        clk,
     input  wire        go,
-    input  wire [23:0] addr
+    input  wire [23:0] addr,
+    // optional raw word list (debug): when raw_n != 0, go sends raw[0..n-1]
+    input  wire        raw_we,
+    input  wire [3:0]  raw_idx,
+    input  wire [31:0] raw_word,
+    input  wire [4:0]  raw_n
 );
+    logic [31:0] raw [0:15];
+    always_ff @(posedge clk) if (raw_we) raw[raw_idx] <= raw_word;
     function automatic [31:0] swap(input [31:0] w);   // ICAPE2 bit order per byte
         for (int b = 0; b < 4; b++)
             for (int i = 0; i < 8; i++) swap[b*8 + i] = w[b*8 + 7 - i];
     endfunction
-    logic [3:0] idx = 0;
+    logic [4:0] idx = 0;
     logic       run = 0;
     logic [31:0] word;
-    always_comb case (idx)
+    always_comb if (raw_n != 0) word = idx < raw_n ? raw[idx[3:0]] : 32'h2000_0000;
+    else case (idx)
         0: word = 32'hffff_ffff;
         1: word = 32'haa99_5566;     // sync
         2: word = 32'h2000_0000;     // noop
@@ -192,7 +200,7 @@ module k9_iprog (
     endcase
     always_ff @(posedge clk) begin
         if (go) run <= 1;
-        if (run && idx != 4'd9) idx <= idx + 1'b1;
+        if (run && idx != 5'd20) idx <= idx + 1'b1;
     end
     ICAPE2 #(.ICAP_WIDTH("X32")) icap (
         .O(), .CLK(clk), .CSIB(!run), .I(swap(word)), .RDWRB(1'b0)

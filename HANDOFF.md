@@ -22,13 +22,12 @@
   - PC 网口不掉链，说明 PHY 没被复位。
   - JTAG 检测不到调试集线器（无论 ILA 挂在 RX 时钟还是 NES 时钟上）。
   - JTAG 启动时预留的启动请求，热重启后没有被消耗，说明我们的设计没有真正跑起来。
-- **当前步骤**：已把一个极小诊断位流 `build/diag/diag.bin` 写到 0x400000 并热重启进去，正等用户报告 LED 状态。
-  - P17：25 MHz 晶振计数，约 1 秒闪一次 = 时钟在。
-  - V20：经 MMCM 后的时钟计数，约 0.5 秒闪一次 = MMCM 锁定。
-- **待验证的假设**：
-  1. 晶振时钟或 MMCM 在 IPROG 之后不工作；
-  2. WBSTAR 的格式不对；
-  3. 需要尝试在 IPROG 前对 Flash 发复位命令（66h/99h），或者写入 WBSTAR 后多插几个 NOOP。
+- **新进展（2026-11-22）**：
+  - 用户看到热重启后的 LED 图案与收音机固件一致，说明 IPROG 回到了地址 0，WBSTAR 没有生效。
+  - 用 ICAP 写入 WBSTAR 后，JTAG 读回仍是 0。
+  - ICAPE2 被 Vivado 放在了 ICAP_X0Y1（有 X0Y0 和 X0Y1 两个位置）。推测只有 X0Y0 有效，已在 xdc 中加 `LOC ICAP_X0Y0`，正在重建验证。
+  - 调试工具：命令 0x66（ICAP_RAW，下发原始命令字，硬件会做位交换）；`tests/icap_trials.py` 自动判断是否跳转成功（看启动请求有没有被消耗）。
+  - 注意：ICAP_RAW 和 REBOOT 执行后，系统状态机会停在 ST_REBOOT，不再回包，需要用 JTAG 重新下载。
 - **相关文件**：`rtl/spi_flash.sv` 中的 `k9_iprog`、`build/jtag_status.tcl`、`build/ila.tcl`。
 - Flash 布局：0 = 用户的 FM 收音机固件（尚未替换），0x400000 = GB 核心槽（目前放的是诊断位流）。
 

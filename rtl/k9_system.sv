@@ -103,6 +103,10 @@ module k9_system #(
     input  wire [7:0]  fl_wr_idx,
     output logic       iprog_go,
     output logic [23:0] iprog_addr,
+    output logic       icap_we,
+    output logic [3:0] icap_idx,
+    output logic [31:0] icap_word,
+    output logic [4:0] icap_n,
 
     output logic [1:0] led
 );
@@ -123,6 +127,7 @@ module k9_system #(
                            CMD_SETTINGS = 8'h33,
                            CMD_FL_ID = 8'h60, CMD_FL_ERASE = 8'h61, CMD_FL_PROG = 8'h62,
                            CMD_FL_READ = 8'h63, CMD_REBOOT = 8'h64, CMD_FL_UNPROT = 8'h65,
+                           CMD_ICAP_RAW = 8'h66,
                            CMD_FB_READ = 8'h40, CMD_TEXT_READ = 8'h41,
                            CMD_BIST = 8'h50, CMD_PHASE = 8'h51, CMD_MEM_READ = 8'h52;
     localparam int MS = CLK_HZ / 1000;
@@ -193,7 +198,7 @@ module k9_system #(
         ST_FAT_VBR, ST_FAT_V1, ST_FAT_V2, ST_FAT_V3, ST_FAT_SHIFT, ST_FAT_DIRREAD,
         ST_FAT_DIRSCAN, ST_FAT_E0, ST_FAT_E1, ST_FAT_E2, ST_FAT_E3, ST_FAT_E4,
         SF_START, SF_WAIT,
-        ST_FL_GO, ST_FL_WAIT, ST_FL_DONE, ST_REBOOT,
+        ST_FL_GO, ST_FL_WAIT, ST_FL_DONE, ST_REBOOT, ST_ICAP_LOAD,
         ST_BOOTREQ, ST_BOOTREQ_CHK, ST_BOOTREQ_IDX, ST_BOOTREQ_GO,
         ST_XCORE, ST_XCORE_SCAN, ST_XCORE_REQ, ST_XCORE_BOOT,
         SW_FILL, SW_ISSUE, SW_WAIT,
@@ -448,6 +453,8 @@ module k9_system #(
             fl_wr_mode <= 0;
             fl_to_sec <= 0;
             iprog_go <= 0;
+            icap_we <= 0;
+            icap_n <= 0;
             check_boot <= 0;
             boot_lba <= 0;
             rx_settings_reply <= 0;
@@ -1095,6 +1102,13 @@ module k9_system #(
                                 fl_to_sec <= 1; sr_idx <= 0; cache_valid <= 0;
                                 fl_ret <= ST_FL_DONE; state <= ST_FL_GO;
                             end
+                            CMD_ICAP_RAW: begin
+                                // arg0 = word count (1..16), words (little endian) from byte 16
+                                icap_n <= 0;
+                                cnt <= 0;
+                                wait_cnt <= 0;
+                                state <= ST_ICAP_LOAD;
+                            end
                             CMD_REBOOT: begin
                                 iprog_addr <= arg0[23:0];
                                 timer <= 0;
@@ -1488,6 +1502,26 @@ module k9_system #(
                     rp_pre[2] <= fl_info[23:16]; rp_pre[3] <= fl_info[31:24];
                     reply(8'd0, 5'd4, cmd == CMD_FL_READ ? SRC_SEC : SRC_NONE,
                           cmd == CMD_FL_READ ? {1'b0, fl_len} : 11'd0, ST_IDLE);
+                end
+                ST_ICAP_LOAD: begin
+                    icap_we <= 0;
+                    if (cnt[5:2] == arg0[3:0] && cnt[1:0] == 0 && cnt != 0 || cnt == 64) begin
+                        icap_n <= arg0[4:0];
+                        timer <= 0;
+                        reply(8'd0, 5'd0, SRC_NONE, 11'd0, ST_REBOOT);
+                    end else if (wait_cnt == 0) begin
+                        pk_ra <= 11'd16 + cnt[10:0];
+                        wait_cnt <= 2;
+                    end else if (wait_cnt != 1) wait_cnt <= wait_cnt - 1'b1;
+                    else begin
+                        wait_cnt <= 0;
+                        icap_word <= {pk_rd, icap_word[31:8]};
+                        cnt <= cnt + 1'b1;
+                        if (cnt[1:0] == 3) begin
+                            icap_we <= 1;
+                            icap_idx <= cnt[5:2];
+                        end
+                    end
                 end
                 ST_REBOOT: begin
                     // let the reply leave, then warm boot
