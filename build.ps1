@@ -14,10 +14,15 @@ $env:K9_VIVADO_ROOT = Split-Path -Parent (Split-Path -Parent $Vivado)
 Push-Location $root
 try {
     python scripts\gen_assets.py
-    python scripts\gen_gb_boot.py
+    if ($LASTEXITCODE -ne 0) { throw "Menu asset generation failed" }
+    if ($Core -eq "gb") {
+        python scripts\gen_gb_boot.py
+        if ($LASTEXITCODE -ne 0) { throw "GB boot ROM generation failed" }
+        python scripts\prep_gb_src.py
+        if ($LASTEXITCODE -ne 0) { throw "GB source preparation failed" }
+    }
     $script = if ($Core -eq "gb") { "scripts\build_gb.tcl" } else { "scripts\build.tcl" }
-    New-Item -ItemType Directory -Force -Path build\gb | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "asset generation failed" }
+    New-Item -ItemType Directory -Force -Path build | Out-Null
     & $Vivado -mode batch -nojournal -log build\vivado_build_$Core.log -source $script
     if ($LASTEXITCODE -ne 0) { throw "Vivado failed with exit code $LASTEXITCODE" }
 } finally {

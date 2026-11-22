@@ -14,38 +14,17 @@
 - **仿真**：`sim_system.ps1`（专用卡和 FAT32 卡两种）、`sim_sdram.ps1`、`tests/test_fat32.py`（用 7-Zip 交叉校验）全部通过。
 - **git**：仓库在本目录。`third_party/nestang` 和 `third_party/gameboy` 没有纳入版本库，恢复方法见 `third_party/SOURCES.md`。
 
-## 正在排查：热重启（ICAPE2 IPROG）后设计不工作
+## 热重启（ICAPE2 IPROG）
 
-- **现象**：`k9game.py reboot --slot gb` 跳到 0x400000 后，以太网无响应，HDMI 无信号，P17 LED 灭。热重启到 0 地址（用户的 FM 收音机固件）同样不响应，收不到它的 K9AD 广播。
-- **已确认**：
-  - JTAG 读到 BOOT_STATUS = IPROG、无 fallback、CRC 正常、DONE=1、EOS=1。
-  - PC 网口不掉链，说明 PHY 没被复位。
-  - JTAG 检测不到调试集线器（无论 ILA 挂在 RX 时钟还是 NES 时钟上）。
-  - JTAG 启动时预留的启动请求，热重启后没有被消耗，说明我们的设计没有真正跑起来。
-- **最新结论（2026-11-22，交接时）**：
-  - IPROG 能执行（BOOT_STATUS：IPROG=1、无回退、CRC 正常），但**总是加载 Flash 0 地址**，也就是用户的收音机固件。用户观察到的 LED 图案（P17、V20 灭，V22、U21 亮）与收音机一致。
-  - 已排除的原因：
-    1. ICAP 位置：xdc 已加 `LOC ICAP_X0Y0`，在 X0Y0 和 X0Y1 都失败；
-    2. 只发 UG470 标准序列，或多加 NOOP（`tests/icap_trials.py`）；
-    3. 把镜像文件头里写入的 WBSTAR 改成 0x400000（`build/k9nes_slot4m.bin`）；
-    4. WBSTAR 设成 0x100000 或 0x040000，检验是否左移后截断。
-  - 关键实验：WBSTAR=0xC00000（空白区）时也**不触发回退**，照样加载 0 地址。说明配置逻辑实际使用的地址是 0，ICAP 写入的 WBSTAR 没被采用。
-  - 用 ICAP 写入 WBSTAR 后，JTAG 读回是 0。不过镜像文件头本身也会把 WBSTAR 写成 0，所以这个读回不一定可信。
-  - 下一步建议：
-    - 检查 `k9_iprog` 在仿真里的 I/CSIB 波形（unisim ICAPE2 模型）；
-    - 试一下「CSIB 每个字之间拉高一拍」的写法；
-    - 试 ICAP_WIDTH X8 加逐字节写入；
-    - 用 JTAG 读 REGISTER.COR1 / CTL0 / WBSTAR 的时序：写入之后、IPROG 之前读；
-    - 查阅 XAPP1247、UG470 第 7 章。
-    - 也可以绕开 MultiBoot：把 NES 和 GB 两个核心做进同一个位流（资源够：NES 用了 37% LUT），在菜单里切换。这是可靠的后备方案。
-- **板子当前状态**：
-  - 最近一次 REBOOT 后板上运行的是收音机固件，需要 `.\program.ps1` 用 JTAG 重新下载 NES。
-  - Flash 0x400000 目前是 `k9nes_slot4m.bin`（文件头改过的 NES 镜像）。
-  - SD 游戏库里可能还留着一个启动请求（game 3，LBA 为库起始扇区+1），NES 启动时会自动加载这个游戏并清除请求。
-- **相关文件**：`rtl/spi_flash.sv` 中的 `k9_iprog`、`build/jtag_status.tcl`、`build/ila.tcl`。
-- Flash 布局：0 = 用户的 FM 收音机固件（尚未替换），0x400000 = GB 核心槽（目前放的是诊断位流）。
+- K9+ 实测连续送 X32 配置字时，IPROG 可以执行，但 WBSTAR 写入未生效，加载的是 Flash 0 地址。单独写 WBSTAR 再发 DESYNC，JTAG 读回仍为 0。对照实验在 JTAG 位流头预设 0x500000，随后通过 ICAP 尝试改成 0x400000，JTAG 仍读回 0x500000。
+- 最小位流用寄存后的数据和 CSIB，X32 在相邻配置字之间将 CSIB 拉高一拍，WBSTAR 数据后加一个 NOOP。板上成功加载 0x400000，`BOOT_STATUS=0x105`，目标镜像回写的 `WBSTAR=0x00400000`。连续 X8 逐字节发送也成功。`rtl/spi_flash.sv` 中的 `k9_iprog` 采用前一种时序。
+- `sim_iprog.ps1` 用 Vivado UNISIM 验证 ICAP I/CSIB、WBSTAR 和发送完成后退回空闲。原来的连续 X32 序列也能写入仿真模型的 WBSTAR，问题需要板上复测。
+- 完整 NES 正常构建通过，setup/hold WNS 为 +1.135 ns/+0.039 ns。从 JTAG 下载的新版 `6b029324` 发送 `reboot --slot gb` 后，收到 Flash 诊断镜像 `6b02885b` 的状态回包，运行时间从 0 开始。板上识别 5 个 FAT32 库条目并成功加载第 1 号测试游戏。Flash 0x400000 完整读回与 `build/k9nes_slot4m.bin` 一致。
+- ICAP、SDRAM、专用卡和 FAT32 卡系统仿真，以及 Python FAT32 测试均通过。
+- Flash 0 地址是用户的 FM 收音机固件。0x400000 是 GB 槽，当前放诊断用 NES 镜像。本轮板上编程走 JTAG，Flash 和 SD 仅执行读操作。
+- 配置协议见 [UG470 第 7 章](https://docs.amd.com/v/u/en-US/ug470_7Series_Config) 和 [XAPP1247](https://docs.amd.com/v/u/en-US/xapp1247-multiboot-spi)。
 
-## GB/GBC 核心移植（代码已写，尚未综合）
+## GB/GBC 核心移植
 
 - 源码：`third_party/gameboy`（MiSTer Gameboy_MiSTer）。自写部分在 `rtl/gb/`：
   - `gb_rams.sv`：Altera RAM 的替代模块；
@@ -53,16 +32,16 @@
   - `gb_video.sv`：由 `scripts/gen_gb_video.py` 从 nes_video 派生，5 倍放大到 800×720；
   - `k9gb_top.sv`。
 - 启动 ROM：`scripts/gen_gb_boot.py` 生成 `rtl/gb/cgb_boot.hex`（源自 SameBoy，MIT 许可）。
-- 构建：`.\build.ps1 -Core gb`，输出到 `build/gb/k9gb.bin`。尚未运行过，预计会有缺失模块或端口不匹配，需要逐个修。
+- `.\build.ps1 -Core gb` 会生成启动 ROM 并准备 Vivado 兼容源码副本。Vivado 2019.1 完整综合在存储器映射后触发 `EXCEPTION_ACCESS_VIOLATION`。保留层次、限制线程和禁用 DSP/SRL 映射的重试均在 `librdi_synth.dll+0x8a8eb0` 崩溃。目前无 `build/gb/k9gb.bin`。
 - 游戏库条目类型：1 = NES，2 = GB，3 = GBC。主机工具已支持 .gb/.gbc。
 
 ## 下一步计划
 
-1. 解决 IPROG 问题。
-2. 构建并调通 GB 核心，写入 0x400000，测试 NES↔GB 自动切换。
-3. 经用户同意后，把 NES 核心固化到 Flash 0 地址（会替换收音机）。
+1. IPROG 已修复并通过完整 NES 位流板测。
+2. 构建并调通 GB 核心，写入 0x400000，测试从 NES 启动 GB。
+3. 经用户同意后，把 NES 核心固化到 Flash 0 地址（会替换收音机），再验证 GB 返回 NES。
 4. 设置持久化。
-5. 待查：blargg mmc3_test_2 通过后黑屏的问题。
+5. 排查 blargg mmc3_test_2 通过后黑屏的问题。
 
 ## 约定
 

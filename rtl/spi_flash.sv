@@ -186,6 +186,9 @@ module k9_iprog (
     endfunction
     logic [4:0] idx = 0;
     logic       run = 0;
+    logic       go_r = 0;
+    logic       csib = 1;
+    logic [31:0] icap_data = 32'hffff_ffff;
     logic [31:0] word;
     always_comb if (raw_n != 0) word = idx < raw_n ? raw[idx[3:0]] : 32'h2000_0000;
     else case (idx)
@@ -194,15 +197,27 @@ module k9_iprog (
         2: word = 32'h2000_0000;     // noop
         3: word = 32'h3002_0001;     // write WBSTAR
         4: word = {8'h00, addr};
-        5: word = 32'h3000_8001;     // write CMD
-        6: word = 32'h0000_000f;     // IPROG
+        5: word = 32'h2000_0000;     // noop after WBSTAR
+        6: word = 32'h3000_8001;     // write CMD
+        7: word = 32'h0000_000f;     // IPROG
         default: word = 32'h2000_0000;
     endcase
     always_ff @(posedge clk) begin
-        if (go) run <= 1;
-        if (run && idx != 5'd20) idx <= idx + 1'b1;
+        go_r <= go;
+        if (!run && go && !go_r) begin
+            idx <= 0;
+            run <= 1;
+        end
+        if (run) begin
+            // On K9+, continuous writes can drop the WBSTAR write even
+            // though IPROG executes. Deselect ICAP between each word.
+            csib <= !csib;
+            if (csib) icap_data <= swap(word);
+            else if (idx == 5'd20) run <= 0;
+            else idx <= idx + 1'b1;
+        end
     end
     ICAPE2 #(.ICAP_WIDTH("X32")) icap (
-        .O(), .CLK(clk), .CSIB(!run), .I(swap(word)), .RDWRB(1'b0)
+        .O(), .CLK(clk), .CSIB(csib), .I(icap_data), .RDWRB(1'b0)
     );
 endmodule
