@@ -40,7 +40,7 @@ MESSAGES = [
     "   Scanlines             On",                     # 19 MSG_SCAN + 1
     " UP/DOWN item   LEFT/RIGHT/A change",             # 20 MSG_SETHELP1
     " B or SELECT  back to the game list",             # 21 MSG_SETHELP2
-    "   GB/GBC core not installed in flash.",     # 22 MSG_NOCORE
+    "   Core for this game is not in flash.",     # 22 MSG_NOCORE
 ] + [""] * 9
 
 

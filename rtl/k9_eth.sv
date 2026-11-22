@@ -37,7 +37,8 @@ module k9_eth #(
     input  wire        tx_wr_en,
     output wire        tx_room,        // space for one maximum reply
     input  wire        tx_commit,
-    output logic       eth_activity    // sys domain, toggles per good frame
+    output logic       eth_activity,   // sys domain, toggles per good frame
+    output logic       eth_clk_beat    // sys domain, toggles every 2^20 RX clocks
 );
     // ------------------------------------------------------------------
     // Clock and reset
@@ -252,6 +253,12 @@ module k9_eth #(
         .dest_clk(clk), .dest_out_bin(commit_cnt_eth)
     );
 
+    logic [19:0] beat_cnt = 0;
+    always_ff @(posedge clk) beat_cnt <= beat_cnt + 1'b1;
+    xpm_cdc_single #(.DEST_SYNC_FF(3)) beat_cdc (
+        .src_clk(clk), .src_in(beat_cnt[19]), .dest_clk(sys_clk), .dest_out(eth_clk_beat)
+    );
+
     // Activity indication for the LED.
     xpm_cdc_single #(.DEST_SYNC_FF(3)) activity_cdc (
         .src_clk(clk), .src_in(good_toggle), .dest_clk(sys_clk), .dest_out(eth_activity)
@@ -380,7 +387,8 @@ module k9_eth #(
     );
 
     wire [7:0] gmii_txd;
-    wire gmii_tx_en, gmii_tx_er;
+    wire gmii_tx_en;
+    wire gmii_tx_er;
     axis_gmii_tx #(.ENABLE_PADDING(1), .MIN_FRAME_LENGTH(64)) mac_tx (
         .clk(clk), .rst(rst),
         .s_axis_tdata(r_tdata), .s_axis_tvalid(r_tvalid),

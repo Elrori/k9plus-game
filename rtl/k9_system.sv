@@ -15,7 +15,9 @@ module k9_system #(
     parameter int CLK_HZ = 21_484_375,
     parameter logic [31:0] BUILD_ID = 32'h0,
     parameter logic [7:0]  CORE_TYPE = 8'd1,          // 1 NES (2/3 GB/GBC core)
-    parameter logic [23:0] SLOT_GB = 24'h40_0000      // flash address of the GB/GBC core
+    parameter logic [23:0] SLOT_GB = 24'h40_0000,     // flash address of the GB/GBC core
+    parameter logic [23:0] SLOT_NES = 24'h00_0000,
+    parameter int          MAX_ROM_BYTES = 1_200_000
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -1295,7 +1297,7 @@ module k9_system #(
                 ST_GAME_SECTOR: begin
                     timer <= timer + 1'b1;
                     if (timer == 1) begin
-                        if (rom_size < 32'd16 || rom_size > 32'd1_200_000) begin
+                        if (rom_size < 32'd16 || rom_size > 32'(MAX_ROM_BYTES)) begin
                             state <= ST_GAME_FAIL;
                         end else begin
                             load_left <= rom_size;
@@ -1525,8 +1527,8 @@ module k9_system #(
                 // boot request on the SD card, then warm boot into the core.
                 // ------------------------------------------------------
                 ST_XCORE: begin
-                    xcore_slot <= SLOT_GB;
-                    fl_op <= 3'd1; fl_addr <= SLOT_GB; fl_len <= 10'd128;
+                    xcore_slot <= game_type == 8'd1 ? SLOT_NES : SLOT_GB;
+                    fl_op <= 3'd1; fl_addr <= game_type == 8'd1 ? SLOT_NES : SLOT_GB; fl_len <= 10'd128;
                     fl_to_sec <= 1; sr_idx <= 0; cache_valid <= 0;
                     fl_ret <= ST_XCORE_SCAN;
                     cnt <= 0; wait_cnt <= 0; sync_sh <= 0;

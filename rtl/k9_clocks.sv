@@ -14,7 +14,12 @@
 //   clk_pixel5 371.875 MHz serializer clock.
 // clk_200m: IDELAYCTRL reference for the RGMII receiver.
 module k9_clocks #(
-    parameter real SDRAM_PIN_PHASE = 270.0
+    parameter real SDRAM_PIN_PHASE = 270.0,
+    // core clock MMCM: NES defaults; the GB build uses 25*32/24 and /12
+    parameter real CORE_MULT = 55.0,
+    parameter int  CORE_DIV = 2,
+    parameter real CORE_O0 = 32.0,
+    parameter int  CORE_O1 = 8
 ) (
     input  wire clk_25m,
     output wire clk_nes,
@@ -34,11 +39,11 @@ module k9_clocks #(
     MMCME2_ADV #(
         .BANDWIDTH("OPTIMIZED"),
         .CLKIN1_PERIOD(40.0),
-        .DIVCLK_DIVIDE(2),        // integer M keeps fine phase shift legal
-        .CLKFBOUT_MULT_F(55.0),
-        .CLKOUT0_DIVIDE_F(32.0),
-        .CLKOUT1_DIVIDE(8),
-        .CLKOUT2_DIVIDE(8),
+        .DIVCLK_DIVIDE(CORE_DIV),  // integer M keeps fine phase shift legal
+        .CLKFBOUT_MULT_F(CORE_MULT),
+        .CLKOUT0_DIVIDE_F(CORE_O0),
+        .CLKOUT1_DIVIDE(CORE_O1),
+        .CLKOUT2_DIVIDE(CORE_O1),
         .CLKOUT2_PHASE(SDRAM_PIN_PHASE),
         .CLKOUT2_USE_FINE_PS("TRUE"),
         .COMPENSATION("ZHOLD")

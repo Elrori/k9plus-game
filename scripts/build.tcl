@@ -81,6 +81,17 @@ synth_design -top k9nes_top -part xc7a50t-fgg484-1 -flatten_hierarchy rebuilt \
     -verilog_define $defines
 # One clock-capable input feeds the three MMCMs of clock column X0.
 set_property CLOCK_DEDICATED_ROUTE BACKBONE [get_nets -of_objects [get_pins clocks/nes_mmcm/CLKIN1]]
+if {[info exists ::env(K9_ILA)]} {
+    # Optional ILA on the Ethernet clock for board debugging.
+    set nets [get_nets -hierarchical -filter {MARK_DEBUG == 1}]
+    create_debug_core u_ila_0 ila
+    set_property C_DATA_DEPTH 2048 [get_debug_cores u_ila_0]
+    set_property C_TRIGIN_EN false [get_debug_cores u_ila_0]
+    set_property port_width 1 [get_debug_ports u_ila_0/clk]
+    connect_debug_port u_ila_0/clk [get_nets -of_objects [get_pins clocks/nes_clk_bufg/O]]
+    set_property port_width [llength $nets] [get_debug_ports u_ila_0/probe0]
+    connect_debug_port u_ila_0/probe0 $nets
+}
 write_checkpoint -force [file join $out post_synth.dcp]
 report_utilization -hierarchical -file [file join $out utilization_synth.rpt]
 report_timing_summary -file [file join $out timing_synth.rpt]
@@ -108,6 +119,7 @@ if {$setup_wns < 0.0 || $hold_wns < 0.0} {
 write_checkpoint -force [file join $out routed.dcp]
 
 set bitfile [file join $out k9nes.bit]
+if {[info exists ::env(K9_ILA)]} { write_debug_probes -force [file join $out k9nes.ltx] }
 write_bitstream -force $bitfile
 write_cfgmem -force -format bin -interface SPIx1 -size 16 \
     -loadbit "up 0x0 $bitfile" -file [file join $out k9nes.bin]

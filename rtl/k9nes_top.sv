@@ -277,13 +277,16 @@ module k9nes_top (
     wire rx_empty, rx_rd_en;
     wire [7:0] tx_din;
     wire tx_wr_en, tx_room, tx_commit, eth_activity;
+    (* mark_debug = "true" *) wire eth_clk_beat;
+    (* mark_debug = "true" *) logic [7:0] dbg_rx_seen = 0;
+    always_ff @(posedge clk) if (!rx_empty && dbg_rx_seen != 8'hff) dbg_rx_seen <= dbg_rx_seen + 1'b1;
     k9_eth eth (
         .clk_200m, .ref_locked,
         .eth_rx_clk, .eth_rx_data, .eth_rx_ctl,
         .eth_tx_clk, .eth_tx_data, .eth_tx_ctl,
         .sys_clk(clk), .sys_rst(rst),
         .rx_dout, .rx_empty, .rx_rd_en,
-        .tx_din, .tx_wr_en, .tx_room, .tx_commit, .eth_activity
+        .tx_din, .tx_wr_en, .tx_room, .tx_commit, .eth_activity, .eth_clk_beat
     );
 
     wire fl_go, fl_done, fl_rd_valid, iprog_go;
