@@ -1,0 +1,1902 @@
+`timescale 1ns/1ps
+
+`ifndef K9_MENU_MEM
+`define K9_MENU_MEM "menu_text.mem"
+`endif
+
+// K9+ NES system controller (runs on the NES master clock).
+//
+// * Executes UDP commands from the host (k9game.py), see docs/PROTOCOL.md.
+// * Reads the K9 game library from the SD card, draws the menu into the
+//   720p text layer and streams the selected ROM into NESTang's GameLoader.
+// * Accepts ROM uploads over Ethernet, SD sector reads/writes, joypad state,
+//   screenshots, SDRAM self test and SDRAM clock phase adjustment.
+module k9_system #(
+    parameter int CLK_HZ = 21_484_375,
+    parameter logic [31:0] BUILD_ID = 32'h0,
+    parameter logic [7:0]  CORE_TYPE = 8'd1,          // 1 NES (2/3 GB/GBC core)
+    parameter logic [23:0] SLOT_GB = 24'h40_0000      // flash address of the GB/GBC core
+) (
+    input  wire        clk,
+    input  wire        rst,
+    input  wire [3:0]  key_n,
+
+    // Ethernet FIFOs
+    input  wire [9:0]  rx_dout,
+    input  wire        rx_empty,
+    output logic       rx_rd_en,
+    output logic [7:0] tx_din,
+    output logic       tx_wr_en,
+    input  wire        tx_room,
+    output logic       tx_commit,
+    input  wire        eth_activity,
+
+    // SD card
+    output logic       sd_init_req,
+    output logic       sd_rd_req,
+    output logic       sd_wr_req,
+    output logic [31:0] sd_lba,
+    input  wire        sd_ready,
+    input  wire        sd_busy,
+    input  wire        sd_done,
+    input  wire        sd_err,
+    input  wire [7:0]  sd_err_code,
+    input  wire        sd_sdhc,
+    input  wire [7:0]  sd_rd_data,
+    input  wire        sd_rd_valid,
+    input  wire [8:0]  sd_wr_addr,
+    output logic [7:0] sd_wr_data,
+
+    // ROM loader
+    output logic       loading,
+    output logic [7:0] load_data,
+    output logic       load_strobe,
+    input  wire        loader_done,
+    input  wire        loader_fail,
+    input  wire [63:0] mapper_flags,
+
+    // NES control
+    output logic       nes_run,        // 0 holds the NES in reset
+    output logic       menu_on,
+    output logic [1:0] aspect,
+    output logic       scanlines,
+    output logic [11:0] joy1,
+    output logic [11:0] joy2,
+
+    // 720p text layer
+    output logic [10:0] text_addr,
+    output logic       text_we,
+    output logic [7:0] text_wdata,
+    input  wire [7:0]  text_rdata,
+
+    // framebuffer read port
+    output logic [15:0] fb_rd_addr,
+    input  wire [5:0]  fb_rd_data,
+    input  wire        fb_rd_valid,
+    input  wire [15:0] fb_rd_addr_q,
+
+    // SDRAM debug access (replaces the CPU port while mem_active)
+    output logic       mem_active,
+    output logic [21:0] mem_addr,
+    output logic       mem_we,
+    output logic       mem_oe,
+    output logic [7:0] mem_din,
+    input  wire [7:0]  mem_dout,
+    input  wire        sdram_busy,
+
+    // SDRAM clock phase
+    output logic       ps_en,
+    output logic       ps_incdec,
+    input  wire        ps_done,
+
+    // SPI flash / warm boot
+    output logic       fl_go,
+    output logic [2:0] fl_op,
+    output logic [23:0] fl_addr,
+    output logic [9:0] fl_len,
+    input  wire        fl_done,
+    input  wire [31:0] fl_info,
+    input  wire [7:0]  fl_rd_data,
+    input  wire        fl_rd_valid,
+    input  wire [7:0]  fl_wr_idx,
+    output logic       iprog_go,
+    output logic [23:0] iprog_addr,
+
+    output logic [1:0] led
+);
+    localparam int PAGE = 22;
+    localparam int LIST_ROW = 3;
+    localparam logic [3:0] MSG_TITLE = 0, MSG_RULE = 1, MSG_HELP1 = 2, MSG_HELP2 = 3,
+                           MSG_NOSD = 4, MSG_NOLIB = 5, MSG_HOWTO1 = 6, MSG_HOWTO2 = 7,
+                           MSG_EMPTY = 8, MSG_LOADING = 9, MSG_LOADFAIL = 10,
+                           MSG_FOOTER = 11, MSG_READING = 12, MSG_SDERR = 13;
+    localparam logic [4:0] MSG_NOCORE = 22;
+    localparam logic [4:0] MSG_SETUP = 14, MSG_ASPECT = 15, MSG_SCAN = 18,
+                           MSG_SETHELP1 = 20, MSG_SETHELP2 = 21;
+    localparam logic [7:0] CMD_PING = 8'h01, CMD_PAD = 8'h02,
+                           CMD_SD_INIT = 8'h10, CMD_SD_READ = 8'h11, CMD_SD_WRITE = 8'h12,
+                           CMD_LIB_RELOAD = 8'h13,
+                           CMD_LOAD_BEGIN = 8'h20, CMD_LOAD_DATA = 8'h21, CMD_LOAD_END = 8'h22,
+                           CMD_MENU = 8'h30, CMD_SELECT = 8'h31, CMD_RESET = 8'h32,
+                           CMD_SETTINGS = 8'h33,
+                           CMD_FL_ID = 8'h60, CMD_FL_ERASE = 8'h61, CMD_FL_PROG = 8'h62,
+                           CMD_FL_READ = 8'h63, CMD_REBOOT = 8'h64, CMD_FL_UNPROT = 8'h65,
+                           CMD_FB_READ = 8'h40, CMD_TEXT_READ = 8'h41,
+                           CMD_BIST = 8'h50, CMD_PHASE = 8'h51, CMD_MEM_READ = 8'h52;
+    localparam int MS = CLK_HZ / 1000;
+
+    // ------------------------------------------------------------------
+    // Memories
+    // ------------------------------------------------------------------
+    (* rom_style = "block" *) logic [7:0] msg_rom [0:2047];
+    initial $readmemh(`K9_MENU_MEM, msg_rom);
+    logic [10:0] msg_ra;
+    logic [7:0] msg_rd;
+    always_ff @(posedge clk) msg_rd <= msg_rom[msg_ra];
+
+    (* ram_style = "block" *) logic [7:0] pkt_mem [0:2047];
+    logic        pk_we;
+    logic [10:0] pk_wa, pk_ra;
+    logic [7:0]  pk_wd, pk_rd;
+    logic        sd_wr_mode;
+    logic        fl_wr_mode;
+    wire  [10:0] pk_ra_eff = sd_wr_mode ? 11'd16 + sd_wr_addr :
+                             fl_wr_mode ? 11'd16 + fl_wr_idx : pk_ra;
+    always_ff @(posedge clk) begin
+        if (pk_we) pkt_mem[pk_wa] <= pk_wd;
+        pk_rd <= pkt_mem[pk_ra_eff];
+    end
+    assign sd_wr_data = pk_rd;
+
+    (* ram_style = "block" *) logic [7:0] sec_mem [0:511];
+    logic       sb_we;
+    logic [8:0] sb_wa, sb_ra;
+    logic [7:0] sb_wd, sb_rd;
+    always_ff @(posedge clk) begin
+        if (sb_we) sec_mem[sb_wa] <= sb_wd;
+        sb_rd <= sec_mem[sb_ra];
+    end
+
+    // ------------------------------------------------------------------
+    // Helpers
+    // ------------------------------------------------------------------
+    function automatic [19:0] bcd5(input [15:0] v);
+        logic [35:0] s;
+        s = {20'd0, v};
+        for (int i = 0; i < 16; i++) begin
+            for (int d = 0; d < 5; d++)
+                if (s[16 + 4*d +: 4] >= 5) s[16 + 4*d +: 4] = s[16 + 4*d +: 4] + 4'd3;
+            s = s << 1;
+        end
+        return s[35:16];
+    endfunction
+
+    // NES address that sdram_k9 folds onto 21-bit word w (inverse of fold()).
+    function automatic [21:0] unfold(input [20:0] w);
+        if (w[20:19] != 2'b11) unfold = {w[20:19], 1'b0, w[18:0]};
+        else if (w[18]) unfold = {4'b1111, w[17:0]};
+        else unfold = {2'b11, w[17], 2'b00, w[16:0]};
+    endfunction
+
+    function automatic [7:0] printable(input [7:0] c);
+        return (c >= 8'h20 && c < 8'h7f) ? c : 8'h3f;
+    endfunction
+
+    // ------------------------------------------------------------------
+    // State
+    // ------------------------------------------------------------------
+    typedef enum logic [6:0] {
+        ST_BOOT, ST_BOOT_TITLE, ST_SDINIT, ST_SDINIT_WAIT, ST_LIB, ST_LIB_HDR, ST_LIB_FOUND,
+        ST_FAT_START, ST_FAT_SIG, ST_FAT_SUPER, ST_FAT_PART, ST_FAT_PTYPE, ST_FAT_PSTART,
+        ST_FAT_VBR, ST_FAT_V1, ST_FAT_V2, ST_FAT_V3, ST_FAT_SHIFT, ST_FAT_DIRREAD,
+        ST_FAT_DIRSCAN, ST_FAT_E0, ST_FAT_E1, ST_FAT_E2, ST_FAT_E3, ST_FAT_E4,
+        SF_START, SF_WAIT,
+        ST_FL_GO, ST_FL_WAIT, ST_FL_DONE, ST_REBOOT,
+        ST_BOOTREQ, ST_BOOTREQ_CHK, ST_BOOTREQ_IDX, ST_BOOTREQ_GO,
+        ST_XCORE, ST_XCORE_SCAN, ST_XCORE_REQ, ST_XCORE_BOOT,
+        SW_FILL, SW_ISSUE, SW_WAIT,
+        ST_LIB_PAGES, ST_SHOW, ST_LIB_REPLY, ST_IDLE,
+        ST_RX, ST_HDR, ST_HDR_WAIT, ST_EXEC,
+        ST_CMD_DONE,
+        ST_SDW_ISSUE, ST_SDW_WAIT, ST_SDW_DONE,
+        ST_FEED, ST_FEED_WAIT, ST_LOAD_END_WAIT,
+        ST_MOVE, ST_MOVE_PAGE, ST_MOVE_HL,
+        ST_OPEN_MENU,
+        ST_GAME, ST_GAME_ENTRY, ST_GAME_START, ST_GAME_SECTOR, ST_GAME_NEXT,
+        ST_GAME_FINISH, ST_GAME_FAIL,
+        ST_HOLD, ST_BIST_W, ST_BIST_R, ST_BIST_DONE,
+        ST_PHASE, ST_PHASE_WAIT,
+        // SD read subroutine
+        SR_ISSUE, SR_WAIT,
+        // painter
+        P_FILL, P_MSG, P_MSG_WAIT, P_NUM, P_ENTRY, P_ENTRY_READ, P_ENTRY_NAME,
+        P_ENTRY_NAME_WAIT, P_HL, P_HL_WAIT,
+        // render sequence
+        R_START, R_STEP, S_START, S_STEP,
+        // reply engine
+        RP_START, RP_LEN1, RP_HDR, RP_PRE, RP_BULK, RP_BULK_WAIT, RP_COMMIT
+    } state_t;
+
+    state_t state = ST_BOOT;
+    state_t sr_ret, p_ret, r_ret, rp_ret;
+
+    logic [23:0] timer;
+    logic [15:0] cnt;               // generic loop counter
+    logic [3:0]  wait_cnt;
+
+    // packet
+    logic [10:0] pk_len;
+    logic [7:0]  hdr [0:15];
+    logic [3:0]  hdr_i;
+    wire  [7:0]  cmd = hdr[3];
+    wire  [31:0] arg0 = {hdr[11], hdr[10], hdr[9], hdr[8]};
+    wire  [31:0] arg1 = {hdr[15], hdr[14], hdr[13], hdr[12]};
+    logic [15:0] rx_good_cnt, rx_bad_cnt;
+
+    // SD
+    logic        sd_ok;
+    logic [31:0] sr_lba;
+    logic        sr_to_loader;
+    logic        sr_err;
+    logic [8:0]  sr_idx;
+    logic [31:0] cache_lba;
+    logic        cache_valid;
+
+    // library
+    logic        lib_valid;
+    logic [15:0] game_count;
+    logic [31:0] dir_lba;
+    logic [31:0] lib_base;          // library start: 0, or the first sector of K9NES.LIB
+    logic        lib_in_file;
+    logic [31:0] boot_lba;          // boot request sector (relative), 0 = none
+    logic        check_boot;
+    // flash / cross-core
+    state_t      fl_ret;
+    logic        fl_to_sec;
+    logic [7:0]  game_type;
+    logic [23:0] xcore_slot;
+    logic [31:0] sync_sh;
+    // FPGA-generated SD sector write (boot requests)
+    logic [9:0]  sw_i;
+    logic        sw_request;
+    logic [31:0] sw_lba;
+    state_t      sw_ret;
+    // FAT32 locator
+    logic [31:0] part_lba, fat_data_lba, fat_root_lba, fat_size, fat_root_cl;
+    logic [15:0] fat_reserved;
+    logic [7:0]  fat_spc, fat_nfats;
+    logic [2:0]  fat_shift;
+    logic [2:0]  part_i;
+    logic [7:0]  dir_sec;
+    logic [4:0]  dir_ent;
+    logic [15:0] file_cl_hi;
+    // 4-byte little-endian fetch from the sector buffer
+    logic [8:0]  f_addr;
+    logic [31:0] f_val;
+    logic [1:0]  f_k;
+    state_t      f_ret;
+    logic [15:0] cursor, page_base, page_index, page_total, last_page_base;
+    logic [15:0] new_cursor, old_cursor;
+    logic [15:0] cur_game;
+    logic        game_valid;
+    logic [15:0] sel_game;
+    logic        lib_reply;
+
+    // loader
+    logic [31:0] rom_lba, rom_size, load_left;
+    logic [31:0] load_expect;
+    logic [10:0] feed_i, feed_n;
+    logic [1:0]  feed_phase;
+    logic        load_error;
+    logic        net_loading;
+
+    // painter
+    logic [4:0]  p_row, p_row_end;
+    logic [5:0]  p_col;
+    logic [4:0]  p_msg;
+    logic        settings_on;
+    logic        set_item;
+    logic        rx_settings_reply;
+    logic [7:0]  p_char;
+    logic        p_first;
+    logic [2:0]  p_digits;
+    logic        p_zero;
+    logic        p_on;
+    logic [15:0] p_idx;
+    logic [19:0] p_bcd;
+    logic        p_name_end;
+
+    // render
+    logic [4:0]  r_step;
+    logic [4:0]  r_line;
+
+    // reply
+    logic [7:0]  rp_cmd, rp_result;
+    logic [7:0]  rp_pre [0:15];
+    logic [4:0]  rp_pre_len;
+    logic [3:0]  rp_src;
+    logic [10:0] rp_bulk_len;
+    logic [15:0] rp_base;
+    logic [10:0] rp_i;
+    localparam logic [3:0] SRC_NONE = 0, SRC_STATUS = 1, SRC_SEC = 2, SRC_FB = 3,
+                           SRC_TEXT = 4, SRC_MEM = 5;
+    wire  [15:0] rp_total = 16'd8 + rp_pre_len + rp_bulk_len;
+
+    // input
+    logic [11:0] joy_net1, joy_net2;
+    logic [24:0] pad_timer;
+    logic [15:0] key_div;
+    logic [3:0]  key_s0, key_s1, keys;
+    logic [11:0] mb_prev;
+    logic [23:0] rep_timer;
+    logic [24:0] hot_timer;
+    logic        ev_up, ev_down, ev_left, ev_right, ev_a, ev_b, ev_menu, ev_sel;
+    logic [3:0]  keys_prev;
+
+    // self test / phase / hold
+    logic [20:0] bist_n, bist_i;
+    logic        bist_full;
+    logic [15:0] lfsr, bist_seed;
+    logic [31:0] bist_errors, bist_first;
+    logic [7:0]  bist_exp, bist_got;
+    logic [15:0] phase;
+    logic [15:0] phase_steps;
+    logic        hold_nes;
+    logic [31:0] uptime;
+    logic [24:0] sec_div;
+
+    wire [11:0] key_joy = {2'b00, 2'b00, 2'b00, keys[2], keys[1], 2'b00, keys[0], keys[3]};
+    wire [11:0] mb = joy_net1 | key_joy;
+    wire [11:0] pressed = mb & ~mb_prev;
+
+    assign joy1 = menu_on ? 12'd0 : joy_net1;
+    assign joy2 = menu_on ? 12'd0 : joy_net2;
+    assign nes_run = game_valid && !hold_nes && !mem_active;
+    assign rx_rd_en = state == ST_RX && !rx_empty;
+
+    // Status block (48 bytes)
+    logic [7:0] status_byte;
+    always_comb begin
+        logic [7:0] i;
+        i = rp_i[7:0];
+        status_byte = 8'h00;
+        case (i)
+            0: status_byte = 8'd1;
+            1: status_byte = loading ? 8'd3 : (menu_on || !game_valid) ? 8'd1 : 8'd2;
+            2: status_byte = {5'd0, sd_err, sd_sdhc, sd_ready};
+            3: status_byte = sd_err_code;
+            4: status_byte = game_count[7:0];   5: status_byte = game_count[15:8];
+            6: status_byte = cursor[7:0];       7: status_byte = cursor[15:8];
+            8: status_byte = game_valid ? cur_game[7:0] : 8'hff;
+            9: status_byte = game_valid ? cur_game[15:8] : 8'hff;
+            10: status_byte = {7'd0, lib_valid};
+            11: status_byte = {5'd0, load_error, loader_fail, loader_done};
+            12: status_byte = mapper_flags[7:0];   13: status_byte = mapper_flags[15:8];
+            14: status_byte = mapper_flags[23:16]; 15: status_byte = mapper_flags[31:24];
+            16: status_byte = mapper_flags[39:32]; 17: status_byte = mapper_flags[47:40];
+            18: status_byte = mapper_flags[55:48]; 19: status_byte = mapper_flags[63:56];
+            20: status_byte = phase[7:0];       21: status_byte = phase[15:8];
+            22: status_byte = joy_net1[7:0];    23: status_byte = {4'd0, joy_net1[11:8]};
+            24: status_byte = joy_net2[7:0];    25: status_byte = {4'd0, joy_net2[11:8]};
+            26: status_byte = rx_good_cnt[7:0]; 27: status_byte = rx_good_cnt[15:8];
+            28: status_byte = rx_bad_cnt[7:0];  29: status_byte = rx_bad_cnt[15:8];
+            30: status_byte = BUILD_ID[7:0];    31: status_byte = BUILD_ID[15:8];
+            32: status_byte = BUILD_ID[23:16];  33: status_byte = BUILD_ID[31:24];
+            34: status_byte = uptime[7:0];      35: status_byte = uptime[15:8];
+            36: status_byte = uptime[23:16];    37: status_byte = uptime[31:24];
+            38: status_byte = {6'd0, sdram_busy, menu_on};
+            39: status_byte = {4'd0, keys};
+            40: status_byte = lib_base[7:0];    41: status_byte = lib_base[15:8];
+            42: status_byte = lib_base[23:16];  43: status_byte = lib_base[31:24];
+            44: status_byte = {7'd0, lib_in_file};
+            45: status_byte = {4'd0, settings_on, scanlines, aspect};
+            default: status_byte = 8'h00;
+        endcase
+    end
+
+    // Reply helper: header + up to 16 prefix bytes + bulk source.
+    task automatic reply(input [7:0] result, input [4:0] pre_len, input [3:0] src,
+                         input [10:0] bulk_len, input state_t ret);
+        rp_cmd <= cmd | 8'h80;
+        rp_result <= result;
+        rp_pre_len <= pre_len;
+        rp_src <= src;
+        rp_bulk_len <= bulk_len;
+        rp_ret <= ret;
+        state <= RP_START;
+    endtask
+
+    always_ff @(posedge clk) begin
+        tx_wr_en <= 0;
+        tx_commit <= 0;
+        pk_we <= 0;
+        sb_we <= 0;
+        text_we <= 0;
+        load_strobe <= 0;
+        ps_en <= 0;
+
+        if (rst) begin
+            state <= ST_BOOT;
+            timer <= 0;
+            sd_init_req <= 0;
+            sd_rd_req <= 0;
+            sd_wr_req <= 0;
+            sd_wr_mode <= 0;
+            sd_ok <= 0;
+            cache_valid <= 0;
+            lib_valid <= 0;
+            lib_base <= 0;
+            lib_in_file <= 0;
+            game_count <= 0;
+            cursor <= 0;
+            page_base <= 0;
+            page_index <= 0;
+            page_total <= 1;
+            last_page_base <= 0;
+            game_valid <= 0;
+            cur_game <= 16'hffff;
+            loading <= 0;
+            net_loading <= 0;
+            load_error <= 0;
+            menu_on <= 1;
+            lib_reply <= 0;
+            settings_on <= 0;
+            set_item <= 0;
+            fl_go <= 0;
+            fl_wr_mode <= 0;
+            fl_to_sec <= 0;
+            iprog_go <= 0;
+            check_boot <= 0;
+            boot_lba <= 0;
+            rx_settings_reply <= 0;
+            aspect <= 0;
+            scanlines <= 0;
+            ev_sel <= 0;
+            joy_net1 <= 0;
+            joy_net2 <= 0;
+            pad_timer <= 0;
+            mb_prev <= 0;
+            ev_up <= 0; ev_down <= 0; ev_left <= 0; ev_right <= 0;
+            ev_a <= 0; ev_b <= 0; ev_menu <= 0;
+            hot_timer <= 0;
+            keys <= 0;
+            keys_prev <= 0;
+            mem_active <= 0;
+            mem_we <= 0;
+            mem_oe <= 0;
+            hold_nes <= 0;
+            phase <= 0;
+            rx_good_cnt <= 0;
+            rx_bad_cnt <= 0;
+            uptime <= 0;
+            sec_div <= 0;
+            led <= 0;
+        end else begin
+            // ----------------------------------------------------------
+            // Housekeeping: uptime, keys, joypad timeout, menu events
+            // ----------------------------------------------------------
+            if (sec_div == 25'(CLK_HZ - 1)) begin
+                sec_div <= 0;
+                uptime <= uptime + 1'b1;
+            end else sec_div <= sec_div + 1'b1;
+
+            key_div <= key_div + 1'b1;
+            if (key_div == 0) begin
+                key_s0 <= ~key_n;
+                key_s1 <= key_s0;
+                if (key_s0 == key_s1) keys <= key_s1;
+            end
+
+            if (pad_timer == 25'(CLK_HZ / 2)) begin
+                joy_net1 <= 0;
+                joy_net2 <= 0;
+            end else pad_timer <= pad_timer + 1'b1;
+
+            mb_prev <= mb;
+            keys_prev <= keys;
+            if (menu_on) begin
+                if (pressed[7:4] != 0) rep_timer <= 0;
+                else if (mb[7:4] != 0) rep_timer <= rep_timer + 1'b1;
+                if (pressed[4]) ev_up <= 1;
+                if (pressed[5]) ev_down <= 1;
+                if (pressed[6]) ev_left <= 1;
+                if (pressed[7]) ev_right <= 1;
+                if (pressed[7:4] == 0 && rep_timer == 24'(CLK_HZ / 1000 * 400)) begin
+                    rep_timer <= 24'(CLK_HZ / 1000 * (400 - 70));
+                    if (mb[4]) ev_up <= 1;
+                    if (mb[5]) ev_down <= 1;
+                    if (mb[6]) ev_left <= 1;
+                    if (mb[7]) ev_right <= 1;
+                end
+                if (pressed[0] || pressed[3]) ev_a <= 1;
+                if (pressed[1]) ev_b <= 1;
+                if (pressed[2]) ev_sel <= 1;
+                hot_timer <= 0;
+                ev_menu <= 0;
+            end else begin
+                ev_up <= 0; ev_down <= 0; ev_left <= 0; ev_right <= 0;
+                ev_a <= 0; ev_b <= 0; ev_sel <= 0;
+                if (joy_net1[2] && joy_net1[3]) begin
+                    if (hot_timer == 25'(CLK_HZ / 2)) ev_menu <= 1;
+                    else hot_timer <= hot_timer + 1'b1;
+                end else hot_timer <= 0;
+                if (keys[0] && !keys_prev[0]) ev_menu <= 1;
+            end
+
+            fl_go <= 0;
+            if (fl_rd_valid && fl_to_sec) begin
+                sb_we <= 1;
+                sb_wa <= sr_idx;
+                sb_wd <= fl_rd_data;
+                sr_idx <= sr_idx + 1'b1;
+            end
+
+            // SD read data routing
+            if (sd_rd_valid) begin
+                if (sr_to_loader) begin
+                    if (load_left != 0) begin
+                        load_data <= sd_rd_data;
+                        load_strobe <= 1;
+                        load_left <= load_left - 1'b1;
+                    end
+                end else begin
+                    sb_we <= 1;
+                    sb_wa <= sr_idx;
+                    sb_wd <= sd_rd_data;
+                    sr_idx <= sr_idx + 1'b1;
+                end
+            end
+
+            led[0] <= game_valid ? !menu_on : uptime[0];
+            led[1] <= eth_activity;
+
+            // ----------------------------------------------------------
+            // Main state machine
+            // ----------------------------------------------------------
+            case (state)
+                ST_BOOT: begin
+                    timer <= timer + 1'b1;
+                    // Clear the whole text layer, then wait for the SDRAM.
+                    text_addr <= timer[10:0];
+                    text_wdata <= 8'h20;
+                    text_we <= !timer[11];
+                    if (timer[11] && !sdram_busy && timer > 24'(MS * 20)) begin
+                        p_row <= 0; p_col <= 0; p_msg <= MSG_TITLE;
+                        p_ret <= ST_BOOT_TITLE;
+                        state <= P_MSG;
+                    end
+                end
+                ST_BOOT_TITLE: begin
+                    p_row <= 1; p_msg <= MSG_RULE;
+                    p_ret <= ST_SDINIT;
+                    state <= P_MSG;
+                end
+
+                ST_SDINIT: begin
+                    sd_init_req <= 1;
+                    if (sd_busy) begin
+                        sd_init_req <= 0;
+                        state <= ST_SDINIT_WAIT;
+                    end
+                end
+                ST_SDINIT_WAIT: if (sd_done) begin
+                    sd_ok <= !sd_err;
+                    cache_valid <= 0;
+                    state <= ST_LIB;
+                end
+
+                // Locate the game library: a K9NESLIB header in LBA 0 (dedicated
+                // card), else the file K9NES.LIB in the root directory of the
+                // first FAT32 partition (or of a partitionless FAT32 card).
+                // The file must be contiguous; host/k9game.py allocates it so.
+                ST_LIB: begin
+                    lib_valid <= 0;
+                    game_count <= 0;
+                    lib_base <= 0;
+                    lib_in_file <= 0;
+                    if (!sd_ok) begin
+                        state <= ST_LIB_PAGES;
+                    end else begin
+                        sr_lba <= 0;
+                        sr_to_loader <= 0;
+                        sr_ret <= ST_LIB_HDR;
+                        cnt <= 0;
+                        wait_cnt <= 0;
+                        state <= SR_ISSUE;
+                    end
+                end
+                ST_LIB_HDR: begin
+                    // Fetch header bytes 0..19 one at a time (2-cycle latency).
+                    if (sr_err) begin
+                        state <= ST_LIB_PAGES;
+                    end else if (wait_cnt == 0) begin
+                        sb_ra <= cnt[8:0];
+                        wait_cnt <= 2;
+                    end else if (wait_cnt != 1) begin
+                        wait_cnt <= wait_cnt - 1'b1;
+                    end else begin
+                        wait_cnt <= 0;
+                        cnt <= cnt + 1'b1;
+                        case (cnt)
+                            0: lib_valid <= sb_rd == "K";
+                            1: lib_valid <= lib_valid && sb_rd == "9";
+                            2: lib_valid <= lib_valid && sb_rd == "N";
+                            3: lib_valid <= lib_valid && sb_rd == "E";
+                            4: lib_valid <= lib_valid && sb_rd == "S";
+                            5: lib_valid <= lib_valid && sb_rd == "L";
+                            6: lib_valid <= lib_valid && sb_rd == "I";
+                            7: lib_valid <= lib_valid && sb_rd == "B";
+                            8: lib_valid <= lib_valid && sb_rd == 8'd1;
+                            12: game_count[7:0] <= sb_rd;
+                            13: game_count[15:8] <= sb_rd;
+                            14, 15: lib_valid <= lib_valid && sb_rd == 0;  // count < 65536
+                            16: dir_lba[7:0] <= sb_rd;
+                            17: dir_lba[15:8] <= sb_rd;
+                            18: dir_lba[23:16] <= sb_rd;
+                            19: dir_lba[31:24] <= sb_rd;
+                            32: boot_lba[7:0] <= sb_rd;
+                            33: boot_lba[15:8] <= sb_rd;
+                            34: boot_lba[23:16] <= sb_rd;
+                            35: boot_lba[31:24] <= sb_rd;
+                            default: ;
+                        endcase
+                        if (cnt == 35) state <= ST_LIB_FOUND;
+                    end
+                end
+                ST_LIB_FOUND: begin
+                    if (lib_valid) begin
+                        dir_lba <= dir_lba + lib_base;
+                        check_boot <= boot_lba != 0 && !lib_reply;
+                        boot_lba <= boot_lba == 0 ? 32'd0 : boot_lba + lib_base;
+                        state <= ST_LIB_PAGES;
+                    end else if (!lib_in_file) begin
+                        state <= ST_FAT_START;      // sec_buf still holds LBA 0
+                    end else begin
+                        state <= ST_LIB_PAGES;
+                    end
+                end
+
+                ST_FAT_START: begin
+                    f_addr <= 9'd508; f_ret <= ST_FAT_SIG; state <= SF_START;
+                end
+                ST_FAT_SIG: begin
+                    if (f_val[31:16] != 16'haa55) state <= ST_LIB_PAGES;
+                    else begin f_addr <= 9'd82; f_ret <= ST_FAT_SUPER; state <= SF_START; end
+                end
+                ST_FAT_SUPER: begin
+                    part_i <= 0;
+                    if (f_val == 32'h3354_4146) begin       // "FAT3": FAT32 boot sector in LBA 0
+                        part_lba <= 0;
+                        state <= ST_FAT_VBR;
+                    end else state <= ST_FAT_PART;
+                end
+                ST_FAT_PART: begin
+                    if (part_i == 4) state <= ST_LIB_PAGES;
+                    else begin
+                        f_addr <= 9'(446 + 16 * part_i + 4);
+                        f_ret <= ST_FAT_PTYPE;
+                        state <= SF_START;
+                    end
+                end
+                ST_FAT_PTYPE: begin
+                    if (f_val[7:0] == 8'h0b || f_val[7:0] == 8'h0c) begin
+                        f_addr <= 9'(446 + 16 * part_i + 8);
+                        f_ret <= ST_FAT_PSTART;
+                        state <= SF_START;
+                    end else begin
+                        part_i <= part_i + 1'b1;
+                        state <= ST_FAT_PART;
+                    end
+                end
+                ST_FAT_PSTART: begin
+                    part_lba <= f_val;
+                    sr_lba <= f_val;
+                    sr_ret <= ST_FAT_VBR;
+                    state <= SR_ISSUE;
+                end
+                ST_FAT_VBR: begin
+                    if (sr_err) state <= ST_LIB_PAGES;
+                    else begin f_addr <= 9'd13; f_ret <= ST_FAT_V1; state <= SF_START; end
+                end
+                ST_FAT_V1: begin
+                    fat_spc <= f_val[7:0];
+                    fat_reserved <= f_val[23:8];
+                    fat_nfats <= f_val[31:24];
+                    f_addr <= 9'd36; f_ret <= ST_FAT_V2; state <= SF_START;
+                end
+                ST_FAT_V2: begin
+                    fat_size <= f_val;
+                    f_addr <= 9'd44; f_ret <= ST_FAT_V3; state <= SF_START;
+                end
+                ST_FAT_V3: begin
+                    fat_root_cl <= f_val;
+                    fat_data_lba <= part_lba + fat_reserved +
+                                    (fat_nfats == 8'd2 ? {fat_size[30:0], 1'b0} : fat_size);
+                    fat_shift <= 0;
+                    if (fat_spc == 0 || fat_nfats == 0 || f_val < 2) state <= ST_LIB_PAGES;
+                    else state <= ST_FAT_SHIFT;
+                end
+                ST_FAT_SHIFT: begin
+                    if ((8'd1 << fat_shift) == fat_spc) begin
+                        fat_root_lba <= fat_data_lba + ((fat_root_cl - 32'd2) << fat_shift);
+                        dir_sec <= 0;
+                        state <= ST_FAT_DIRREAD;
+                    end else if (fat_shift == 7) state <= ST_LIB_PAGES;
+                    else fat_shift <= fat_shift + 1'b1;
+                end
+                ST_FAT_DIRREAD: begin
+                    // scan the first cluster of the root directory
+                    if (dir_sec == fat_spc) state <= ST_LIB_PAGES;
+                    else begin
+                        sr_lba <= fat_root_lba + dir_sec;
+                        sr_ret <= ST_FAT_DIRSCAN;
+                        dir_ent <= 0;
+                        state <= SR_ISSUE;
+                    end
+                end
+                ST_FAT_DIRSCAN: begin
+                    if (sr_err) state <= ST_LIB_PAGES;
+                    else if (dir_ent == 16) begin
+                        dir_sec <= dir_sec + 1'b1;
+                        state <= ST_FAT_DIRREAD;
+                    end else begin
+                        f_addr <= {dir_ent[3:0], 5'd0};
+                        f_ret <= ST_FAT_E0;
+                        state <= SF_START;
+                    end
+                end
+                ST_FAT_E0: begin
+                    if (f_val[7:0] == 8'h00) state <= ST_LIB_PAGES;          // end of directory
+                    else if (f_val == 32'h454e_394b) begin                   // "K9NE"
+                        f_addr <= {dir_ent[3:0], 5'd4}; f_ret <= ST_FAT_E1; state <= SF_START;
+                    end else begin
+                        dir_ent <= dir_ent + 1'b1; state <= ST_FAT_DIRSCAN;
+                    end
+                end
+                ST_FAT_E1: begin
+                    if (f_val == 32'h2020_2053) begin                        // "S   "
+                        f_addr <= {dir_ent[3:0], 5'd8}; f_ret <= ST_FAT_E2; state <= SF_START;
+                    end else begin
+                        dir_ent <= dir_ent + 1'b1; state <= ST_FAT_DIRSCAN;
+                    end
+                end
+                ST_FAT_E2: begin
+                    // "LIB" and an attribute that is neither a directory nor a label
+                    if (f_val[23:0] == 24'h42_494c && (f_val[31:24] & 8'h18) == 0) begin
+                        f_addr <= {dir_ent[3:0], 5'd20}; f_ret <= ST_FAT_E3; state <= SF_START;
+                    end else begin
+                        dir_ent <= dir_ent + 1'b1; state <= ST_FAT_DIRSCAN;
+                    end
+                end
+                ST_FAT_E3: begin
+                    file_cl_hi <= f_val[15:0];
+                    f_addr <= {dir_ent[3:0], 5'd26}; f_ret <= ST_FAT_E4; state <= SF_START;
+                end
+                ST_FAT_E4: begin
+                    if ({file_cl_hi, f_val[15:0]} < 2) state <= ST_LIB_PAGES;
+                    else begin
+                        lib_base <= fat_data_lba + (({file_cl_hi, f_val[15:0]} - 32'd2) << fat_shift);
+                        sr_lba <= fat_data_lba + (({file_cl_hi, f_val[15:0]} - 32'd2) << fat_shift);
+                        lib_in_file <= 1;
+                        sr_ret <= ST_LIB_HDR;
+                        cnt <= 0;
+                        wait_cnt <= 0;
+                        state <= SR_ISSUE;
+                    end
+                end
+
+                // Subroutine: f_val := sec_buf[f_addr +: 4], little endian
+                SF_START: begin
+                    sb_ra <= f_addr;
+                    f_k <= 0;
+                    wait_cnt <= 1;
+                    state <= SF_WAIT;
+                end
+                SF_WAIT: begin
+                    if (wait_cnt != 0) wait_cnt <= wait_cnt - 1'b1;
+                    else begin
+                        f_val <= {sb_rd, f_val[31:8]};
+                        f_k <= f_k + 1'b1;
+                        if (f_k == 3) state <= f_ret;
+                        else begin
+                            sb_ra <= sb_ra + 1'b1;
+                            wait_cnt <= 1;
+                        end
+                    end
+                end
+
+                // Page bookkeeping by repeated addition (no divider).
+                ST_LIB_PAGES: begin
+                    if (!lib_valid) game_count <= 0;
+                    last_page_base <= 0;
+                    page_total <= 1;
+                    cnt <= PAGE;
+                    if (cursor >= game_count) cursor <= 0;
+                    state <= ST_SHOW;
+                end
+                ST_SHOW: begin
+                    // finish page count, then render
+                    if (cnt < game_count) begin
+                        last_page_base <= cnt;
+                        page_total <= page_total + 1'b1;
+                        cnt <= cnt + PAGE;
+                    end else begin
+                        new_cursor <= cursor;
+                        old_cursor <= 16'hffff;     // force a full render
+                        state <= ST_MOVE;
+                    end
+                end
+
+                ST_LIB_REPLY: begin
+                    lib_reply <= 0;
+                    reply(8'd0, 5'd0, SRC_STATUS, 11'd48, ST_IDLE);
+                end
+
+                // ------------------------------------------------------
+                ST_IDLE: begin
+                    pk_len <= 0;
+                    if (!rx_empty) begin
+                        state <= ST_RX;
+                    end else if (menu_on && settings_on) begin
+                        // settings page: item 0 aspect, item 1 scanlines
+                        if (ev_up || ev_down) begin
+                            ev_up <= 0; ev_down <= 0;
+                            set_item <= !set_item;
+                            state <= S_START;
+                        end else if (ev_left || ev_right || ev_a) begin
+                            ev_left <= 0; ev_right <= 0; ev_a <= 0;
+                            if (set_item) scanlines <= !scanlines;
+                            else if (ev_left) aspect <= aspect == 0 ? 2'd2 : aspect - 1'b1;
+                            else aspect <= aspect == 2 ? 2'd0 : aspect + 1'b1;
+                            state <= S_START;
+                        end else if (ev_b || ev_sel) begin
+                            ev_b <= 0; ev_sel <= 0;
+                            settings_on <= 0;
+                            r_ret <= ST_IDLE;
+                            state <= R_START;
+                        end
+                    end else if (menu_on) begin
+                        if (ev_sel) begin
+                            ev_sel <= 0;
+                            settings_on <= 1;
+                            set_item <= 0;
+                            state <= S_START;
+                        end else if (ev_up) begin
+                            ev_up <= 0;
+                            if (game_count != 0) begin
+                                old_cursor <= cursor;
+                                new_cursor <= cursor == 0 ? game_count - 1'b1 : cursor - 1'b1;
+                                state <= ST_MOVE;
+                            end
+                        end else if (ev_down) begin
+                            ev_down <= 0;
+                            if (game_count != 0) begin
+                                old_cursor <= cursor;
+                                new_cursor <= cursor == game_count - 1'b1 ? 16'd0 : cursor + 1'b1;
+                                state <= ST_MOVE;
+                            end
+                        end else if (ev_left) begin
+                            ev_left <= 0;
+                            if (game_count != 0) begin
+                                old_cursor <= cursor;
+                                new_cursor <= cursor >= PAGE ? cursor - PAGE : 16'd0;
+                                state <= ST_MOVE;
+                            end
+                        end else if (ev_right) begin
+                            ev_right <= 0;
+                            if (game_count != 0) begin
+                                old_cursor <= cursor;
+                                new_cursor <= cursor + PAGE < game_count ? cursor + PAGE
+                                                                         : game_count - 1'b1;
+                                state <= ST_MOVE;
+                            end
+                        end else if (ev_a) begin
+                            ev_a <= 0;
+                            if (game_count != 0) begin
+                                sel_game <= cursor;
+                                state <= ST_GAME;
+                            end
+                        end else if (ev_b) begin
+                            ev_b <= 0;
+                            if (game_valid) menu_on <= 0;
+                        end
+                    end else if (ev_menu) begin
+                        ev_menu <= 0;
+                        state <= ST_OPEN_MENU;
+                    end
+                end
+
+                ST_OPEN_MENU: begin
+                    menu_on <= 1;
+                    settings_on <= 0;
+                    ev_sel <= 0;
+                    ev_up <= 0; ev_down <= 0; ev_left <= 0; ev_right <= 0;
+                    ev_a <= 0; ev_b <= 0;
+                    old_cursor <= 16'hffff;
+                    new_cursor <= (game_valid && cur_game < game_count) ? cur_game : cursor;
+                    state <= ST_MOVE;
+                end
+
+                // Cursor change: find the page by repeated addition, then
+                // either re-render or just move the highlight.
+                ST_MOVE: begin
+                    cnt <= 0;
+                    page_index <= 0;
+                    state <= ST_MOVE_PAGE;
+                end
+                ST_MOVE_PAGE: begin
+                    if (cnt + PAGE <= new_cursor) begin
+                        cnt <= cnt + PAGE;
+                        page_index <= page_index + 1'b1;
+                    end else begin
+                        cursor <= new_cursor;
+                        if (old_cursor == 16'hffff || cnt != page_base) begin
+                            page_base <= cnt;
+                            r_ret <= lib_reply ? ST_LIB_REPLY : check_boot ? ST_BOOTREQ : ST_IDLE;
+                            state <= R_START;
+                        end else begin
+                            p_row <= 5'(LIST_ROW + old_cursor - page_base);
+                            p_col <= 0;
+                            p_on <= 0;
+                            p_ret <= ST_MOVE_HL;
+                            state <= P_HL;
+                        end
+                    end
+                end
+                ST_MOVE_HL: begin
+                    p_row <= 5'(LIST_ROW + cursor - page_base);
+                    p_col <= 0;
+                    p_on <= 1;
+                    p_ret <= ST_IDLE;
+                    state <= P_HL;
+                end
+
+                // ------------------------------------------------------
+                // Packet reception and dispatch
+                // ------------------------------------------------------
+                ST_RX: if (!rx_empty) begin
+                    if (rx_dout[9:8] == 2'b00) begin
+                        if (pk_len != 11'h7ff) begin
+                            pk_we <= 1;
+                            pk_wa <= pk_len;
+                            pk_wd <= rx_dout[7:0];
+                            pk_len <= pk_len + 1'b1;
+                        end
+                    end else if (rx_dout[8] && pk_len >= 8) begin
+                        rx_good_cnt <= rx_good_cnt + 1'b1;
+                        hdr_i <= 0;
+                        wait_cnt <= 0;
+                        for (int k = 0; k < 16; k++) hdr[k] <= 8'h00;
+                        state <= ST_HDR;
+                    end else begin
+                        rx_bad_cnt <= rx_bad_cnt + 1'b1;
+                        state <= ST_IDLE;
+                    end
+                end
+                ST_HDR: begin
+                    pk_ra <= {7'd0, hdr_i};
+                    state <= ST_HDR_WAIT;
+                    wait_cnt <= 1;
+                end
+                ST_HDR_WAIT: begin
+                    if (wait_cnt != 0) wait_cnt <= wait_cnt - 1'b1;
+                    else begin
+                        hdr[hdr_i] <= pk_rd;
+                        hdr_i <= hdr_i + 1'b1;
+                        state <= (hdr_i == 15 || 11'(hdr_i) + 1'b1 == pk_len) ? ST_EXEC : ST_HDR;
+                    end
+                end
+
+                ST_EXEC: begin
+                    if (hdr[0] != "K" || hdr[1] != "9" || hdr[2] != "G") begin
+                        rx_bad_cnt <= rx_bad_cnt + 1'b1;
+                        state <= ST_IDLE;
+                    end else begin
+                        case (cmd)
+                            CMD_PING: reply(8'd0, 5'd0, SRC_STATUS, 11'd48, ST_IDLE);
+                            CMD_PAD: begin
+                                joy_net1 <= arg0[11:0];
+                                joy_net2 <= arg0[27:16];
+                                pad_timer <= 0;
+                                if (arg1[0]) reply(8'd0, 5'd0, SRC_STATUS, 11'd48, ST_IDLE);
+                                else state <= ST_IDLE;
+                            end
+                            CMD_SD_INIT: begin
+                                sd_ok <= 0;
+                                lib_reply <= 1;
+                                state <= ST_SDINIT;
+                            end
+                            CMD_LIB_RELOAD: begin
+                                cache_valid <= 0;
+                                lib_reply <= 1;
+                                state <= ST_LIB;
+                            end
+                            CMD_SD_READ: begin
+                                sr_lba <= arg0;
+                                sr_to_loader <= 0;
+                                sr_ret <= ST_CMD_DONE;
+                                state <= SR_ISSUE;
+                            end
+                            CMD_SD_WRITE: begin
+                                if (pk_len < 11'd528) begin
+                                    rp_pre[0] <= arg0[7:0]; rp_pre[1] <= arg0[15:8];
+                                    rp_pre[2] <= arg0[23:16]; rp_pre[3] <= arg0[31:24];
+                                    reply(8'hfe, 5'd4, SRC_NONE, 11'd0, ST_IDLE);
+                                end else state <= ST_SDW_ISSUE;
+                            end
+                            CMD_LOAD_BEGIN: begin
+                                loading <= 1;
+                                net_loading <= 1;
+                                game_valid <= 0;
+                                load_error <= 0;
+                                load_expect <= 0;
+                                reply(8'd0, 5'd0, SRC_NONE, 11'd0, ST_IDLE);
+                            end
+                            CMD_LOAD_DATA: begin
+                                rp_pre[0] <= load_expect[7:0];  rp_pre[1] <= load_expect[15:8];
+                                rp_pre[2] <= load_expect[23:16]; rp_pre[3] <= load_expect[31:24];
+                                if (!net_loading) begin
+                                    reply(8'd2, 5'd4, SRC_NONE, 11'd0, ST_IDLE);
+                                end else if (arg0 == load_expect &&
+                                             11'(arg1[15:0]) + 11'd16 <= pk_len &&
+                                             arg1[15:0] <= 16'd1456) begin
+                                    feed_i <= 0;
+                                    feed_n <= arg1[10:0];
+                                    feed_phase <= 0;
+                                    state <= ST_FEED;
+                                end else if (arg0 < load_expect) begin
+                                    reply(8'd0, 5'd4, SRC_NONE, 11'd0, ST_IDLE);
+                                end else begin
+                                    reply(8'd1, 5'd4, SRC_NONE, 11'd0, ST_IDLE);
+                                end
+                            end
+                            CMD_LOAD_END: begin
+                                loading <= 0;
+                                timer <= 0;
+                                state <= ST_LOAD_END_WAIT;
+                            end
+                            CMD_MENU: begin
+                                if (arg0[0]) begin
+                                    state <= ST_OPEN_MENU;
+                                end else begin
+                                    if (game_valid) menu_on <= 0;
+                                    reply(8'd0, 5'd0, SRC_STATUS, 11'd48, ST_IDLE);
+                                end
+                            end
+                            CMD_SELECT: begin
+                                if (arg0[15:0] < game_count) begin
+                                    sel_game <= arg0[15:0];
+                                    state <= ST_GAME;
+                                end else reply(8'd1, 5'd0, SRC_STATUS, 11'd48, ST_IDLE);
+                            end
+                            CMD_FL_ID: begin
+                                fl_op <= 3'd0; fl_ret <= ST_FL_DONE; state <= ST_FL_GO;
+                            end
+                            CMD_FL_UNPROT: begin
+                                fl_op <= 3'd4; fl_ret <= ST_FL_DONE; state <= ST_FL_GO;
+                            end
+                            CMD_FL_ERASE: begin
+                                fl_op <= 3'd2; fl_addr <= arg0[23:0];
+                                fl_ret <= ST_FL_DONE; state <= ST_FL_GO;
+                            end
+                            CMD_FL_PROG: begin
+                                if (pk_len < 11'd272) reply(8'hfe, 5'd0, SRC_NONE, 11'd0, ST_IDLE);
+                                else begin
+                                    fl_wr_mode <= 1;
+                                    fl_op <= 3'd3; fl_addr <= arg0[23:0];
+                                    fl_ret <= ST_FL_DONE; state <= ST_FL_GO;
+                                end
+                            end
+                            CMD_FL_READ: begin
+                                fl_op <= 3'd1; fl_addr <= arg0[23:0];
+                                fl_len <= arg1[15:0] > 16'd512 ? 10'd512 : arg1[9:0];
+                                fl_to_sec <= 1; sr_idx <= 0; cache_valid <= 0;
+                                fl_ret <= ST_FL_DONE; state <= ST_FL_GO;
+                            end
+                            CMD_REBOOT: begin
+                                iprog_addr <= arg0[23:0];
+                                timer <= 0;
+                                reply(8'd0, 5'd0, SRC_NONE, 11'd0, ST_REBOOT);
+                            end
+                            CMD_SETTINGS: begin
+                                aspect <= arg0[1:0] > 2 ? 2'd0 : arg0[1:0];
+                                scanlines <= arg0[2];
+                                if (menu_on && settings_on) begin
+                                    rx_settings_reply <= 1;
+                                    state <= S_START;
+                                end
+                                else reply(8'd0, 5'd0, SRC_STATUS, 11'd48, ST_IDLE);
+                            end
+                            CMD_RESET: begin
+                                hold_nes <= 1;
+                                timer <= 0;
+                                state <= ST_HOLD;
+                            end
+                            CMD_FB_READ: begin
+                                rp_pre[0] <= arg0[7:0];
+                                rp_pre[1] <= (arg0[15:8] == 0 || arg0[15:8] > 4) ? 8'd1 : arg0[15:8];
+                                rp_pre[2] <= 0; rp_pre[3] <= 0;
+                                rp_base <= {arg0[7:0], 8'd0};
+                                reply(8'd0, 5'd4, SRC_FB,
+                                      (arg0[15:8] == 0 || arg0[15:8] > 4) ? 11'd256
+                                                                          : {arg0[10:8], 8'd0},
+                                      ST_IDLE);
+                            end
+                            CMD_TEXT_READ: begin
+                                rp_pre[0] <= arg0[7:0]; rp_pre[1] <= arg0[15:8];
+                                rp_pre[2] <= 0; rp_pre[3] <= 0;
+                                rp_base <= arg0[15:0];
+                                reply(8'd0, 5'd4, SRC_TEXT,
+                                      arg0[31:16] > 16'd1024 ? 11'd1024 : arg0[26:16], ST_IDLE);
+                            end
+                            CMD_MEM_READ: begin
+                                rp_pre[0] <= arg0[7:0]; rp_pre[1] <= arg0[15:8];
+                                rp_pre[2] <= arg0[23:16]; rp_pre[3] <= arg0[31:24];
+                                rp_base <= 0;
+                                mem_addr <= arg0[21:0];
+                                mem_active <= 1;
+                                reply(8'd0, 5'd4, SRC_MEM,
+                                      arg1[15:0] > 16'd1024 ? 11'd1024 : arg1[10:0], ST_CMD_DONE);
+                            end
+                            CMD_BIST: begin
+                                bist_n <= arg0[20:0] == 0 ? 21'h7ffff : arg0[20:0];
+                                bist_full <= arg1[0];
+                                bist_seed <= {arg1[15:8], 8'h5a} | 16'd1;
+                                lfsr <= {arg1[15:8], 8'h5a} | 16'd1;
+                                bist_i <= 0;
+                                bist_errors <= 0;
+                                bist_first <= 32'hffff_ffff;
+                                mem_active <= 1;
+                                timer <= 0;
+                                state <= ST_BIST_W;
+                            end
+                            CMD_PHASE: begin
+                                phase_steps <= arg0[15:0];
+                                state <= ST_PHASE;
+                            end
+                            default: reply(8'hff, 5'd0, SRC_NONE, 11'd0, ST_IDLE);
+                        endcase
+                    end
+                end
+
+                // Completion of commands that used a subroutine.
+                ST_CMD_DONE: begin
+                    case (cmd)
+                        CMD_SD_READ: begin
+                            rp_pre[0] <= sr_lba[7:0]; rp_pre[1] <= sr_lba[15:8];
+                            rp_pre[2] <= sr_lba[23:16]; rp_pre[3] <= sr_lba[31:24];
+                            rp_base <= 0;
+                            reply(sr_err ? sd_err_code : 8'd0, 5'd4, sr_err ? SRC_NONE : SRC_SEC,
+                                  sr_err ? 11'd0 : 11'd512, ST_IDLE);
+                        end
+                        CMD_MEM_READ: begin
+                            mem_active <= 0;
+                            state <= ST_IDLE;
+                        end
+                        default: state <= ST_IDLE;
+                    endcase
+                end
+
+                // ------------------------------------------------------
+                // SD write from packet bytes 16..527
+                // ------------------------------------------------------
+                ST_SDW_ISSUE: begin
+                    sd_wr_mode <= 1;
+                    sd_lba <= arg0;
+                    sd_wr_req <= 1;
+                    cache_valid <= 0;
+                    if (sd_busy) begin
+                        sd_wr_req <= 0;
+                        state <= ST_SDW_WAIT;
+                    end
+                end
+                ST_SDW_WAIT: if (sd_done) begin
+                    sd_wr_mode <= 0;
+                    rp_pre[0] <= arg0[7:0]; rp_pre[1] <= arg0[15:8];
+                    rp_pre[2] <= arg0[23:16]; rp_pre[3] <= arg0[31:24];
+                    reply(sd_err ? sd_err_code : 8'd0, 5'd4, SRC_NONE, 11'd0, ST_IDLE);
+                end
+
+                // ------------------------------------------------------
+                // Feed packet bytes 16.. into the loader, 4 clocks per byte
+                // ------------------------------------------------------
+                ST_FEED: begin
+                    if (feed_i == feed_n) begin
+                        load_expect <= load_expect + feed_n;
+                        rp_pre[0] <= 8'(load_expect + feed_n);
+                        rp_pre[1] <= 8'((load_expect + feed_n) >> 8);
+                        rp_pre[2] <= 8'((load_expect + feed_n) >> 16);
+                        rp_pre[3] <= 8'((load_expect + feed_n) >> 24);
+                        reply(8'd0, 5'd4, SRC_NONE, 11'd0, ST_IDLE);
+                    end else begin
+                        pk_ra <= 11'd16 + feed_i;
+                        feed_phase <= 0;
+                        state <= ST_FEED_WAIT;
+                    end
+                end
+                ST_FEED_WAIT: begin
+                    feed_phase <= feed_phase + 1'b1;
+                    if (feed_phase == 1) begin
+                        load_data <= pk_rd;
+                        load_strobe <= 1;
+                    end
+                    if (feed_phase == 2) begin
+                        feed_i <= feed_i + 1'b1;
+                        state <= ST_FEED;
+                    end
+                end
+                ST_LOAD_END_WAIT: begin
+                    timer <= timer + 1'b1;
+                    if (timer == 64) begin
+                        net_loading <= 0;
+                        load_error <= loader_fail || !loader_done;
+                        game_valid <= loader_done && !loader_fail;
+                        cur_game <= 16'hffff;
+                        if (loader_done && !loader_fail) menu_on <= 0;
+                        rp_pre[0] <= {6'd0, loader_fail, loader_done};
+                        rp_pre[1] <= 0; rp_pre[2] <= 0; rp_pre[3] <= 0;
+                        rp_pre[4] <= mapper_flags[7:0];   rp_pre[5] <= mapper_flags[15:8];
+                        rp_pre[6] <= mapper_flags[23:16]; rp_pre[7] <= mapper_flags[31:24];
+                        reply((loader_done && !loader_fail) ? 8'd0 : 8'd1, 5'd8, SRC_NONE,
+                              11'd0, ST_IDLE);
+                    end
+                end
+
+                // ------------------------------------------------------
+                // Load game sel_game from the SD library
+                // ------------------------------------------------------
+                ST_GAME: begin
+                    p_row <= 25; p_col <= 0; p_msg <= MSG_LOADING;
+                    p_ret <= ST_GAME_ENTRY;
+                    state <= P_MSG;
+                end
+                ST_GAME_ENTRY: begin
+                    sr_lba <= dir_lba + sel_game[15:3];
+                    sr_to_loader <= 0;
+                    if (cache_valid && cache_lba == dir_lba + sel_game[15:3]) begin
+                        sr_err <= 0;
+                        state <= ST_GAME_START;
+                    end else begin
+                        sr_ret <= ST_GAME_START;
+                        state <= SR_ISSUE;
+                    end
+                    cnt <= 0;
+                    wait_cnt <= 0;
+                end
+                ST_GAME_START: begin
+                    // entry bytes 48..55: lba, size
+                    if (sr_err) begin
+                        state <= ST_GAME_FAIL;
+                    end else if (wait_cnt == 0) begin
+                        sb_ra <= {sel_game[2:0], 6'd48 + cnt[5:0]};
+                        wait_cnt <= 2;
+                    end else if (wait_cnt != 1) begin
+                        wait_cnt <= wait_cnt - 1'b1;
+                    end else begin
+                        wait_cnt <= 0;
+                        cnt <= cnt + 1'b1;
+                        if (cnt < 4) rom_lba <= {sb_rd, rom_lba[31:8]};
+                        else if (cnt < 8) rom_size <= {sb_rd, rom_size[31:8]};
+                        if (cnt == 12) game_type <= sb_rd;
+                        if (cnt == 12) begin
+                            if (sb_rd != CORE_TYPE && !(CORE_TYPE == 8'd1 && sb_rd == 8'd0) &&
+                                !(CORE_TYPE != 8'd1 && (sb_rd == 8'd2 || sb_rd == 8'd3))) begin
+                                state <= ST_XCORE;            // game for another core
+                            end else begin
+                                state <= ST_GAME_SECTOR;
+                                loading <= 1;
+                                game_valid <= 0;
+                                load_error <= 0;
+                                timer <= 0;
+                            end
+                        end
+                    end
+                end
+                ST_GAME_SECTOR: begin
+                    timer <= timer + 1'b1;
+                    if (timer == 1) begin
+                        if (rom_size < 32'd16 || rom_size > 32'd1_200_000) begin
+                            state <= ST_GAME_FAIL;
+                        end else begin
+                            load_left <= rom_size;
+                        end
+                    end else if (timer == 8) begin
+                        sr_lba <= rom_lba + lib_base;
+                        sr_to_loader <= 1;
+                        sr_ret <= ST_GAME_NEXT;
+                        state <= SR_ISSUE;
+                    end
+                end
+                ST_GAME_NEXT: begin
+                    if (sr_err) state <= ST_GAME_FAIL;
+                    else if (load_left == 0) begin
+                        sr_to_loader <= 0;
+                        loading <= 0;
+                        timer <= 0;
+                        state <= ST_GAME_FINISH;
+                    end else begin
+                        sr_lba <= sr_lba + 1'b1;
+                        sr_ret <= ST_GAME_NEXT;
+                        state <= SR_ISSUE;
+                    end
+                end
+                ST_GAME_FINISH: begin
+                    timer <= timer + 1'b1;
+                    if (timer == 64) begin
+                        if (loader_done && !loader_fail) begin
+                            game_valid <= 1;
+                            cur_game <= sel_game;
+                            menu_on <= 0;
+                            p_row <= 25; p_row_end <= 25; p_col <= 0; p_char <= 8'h20;
+                            p_ret <= ST_IDLE;
+                            state <= P_FILL;
+                        end else state <= ST_GAME_FAIL;
+                    end
+                end
+                ST_GAME_FAIL: begin
+                    sr_to_loader <= 0;
+                    loading <= 0;
+                    load_error <= 1;
+                    game_valid <= 0;
+                    menu_on <= 1;
+                    p_row <= 25; p_col <= 0; p_msg <= MSG_LOADFAIL;
+                    p_ret <= ST_IDLE;
+                    state <= P_MSG;
+                end
+
+                // ------------------------------------------------------
+                // NES soft reset: hold reset for 1 ms
+                // ------------------------------------------------------
+                ST_HOLD: begin
+                    timer <= timer + 1'b1;
+                    if (timer == 24'(MS)) begin
+                        hold_nes <= 0;
+                        reply(8'd0, 5'd0, SRC_STATUS, 11'd48, ST_IDLE);
+                    end
+                end
+
+                // ------------------------------------------------------
+                // SDRAM self test through the CPU port (NES held in reset)
+                // ------------------------------------------------------
+                ST_BIST_W: begin
+                    timer <= timer + 1'b1;
+                    if (timer[23:4] == 0) begin
+                        // let the NES enter reset
+                    end else begin
+                        case (timer[1:0])
+                            0: begin
+                                mem_addr <= bist_full ? unfold(bist_i)
+                                                      : {2'b01, 1'b0, bist_i[18:0]};
+                                mem_din <= lfsr[7:0];
+                                mem_we <= 1;
+                            end
+                            2: begin
+                                mem_we <= 0;
+                                lfsr <= {lfsr[14:0], lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10]};
+                            end
+                            3: begin
+                                bist_i <= bist_i + 1'b1;
+                                if (bist_i == bist_n - 1'b1) begin
+                                    bist_i <= 0;
+                                    lfsr <= bist_seed;
+                                    timer <= 0;
+                                    state <= ST_BIST_R;
+                                end
+                            end
+                            default: ;
+                        endcase
+                    end
+                end
+                ST_BIST_R: begin
+                    timer <= timer + 1'b1;
+                    case (timer[2:0])
+                        0: begin
+                            mem_addr <= bist_full ? unfold(bist_i)
+                                                  : {2'b01, 1'b0, bist_i[18:0]};
+                            mem_oe <= 1;
+                        end
+                        2: mem_oe <= 0;
+                        7: begin
+                            if (mem_dout != lfsr[7:0]) begin
+                                bist_errors <= bist_errors + 1'b1;
+                                if (bist_errors == 0) begin
+                                    bist_first <= {10'd0, mem_addr};
+                                    bist_exp <= lfsr[7:0];
+                                    bist_got <= mem_dout;
+                                end
+                            end
+                            lfsr <= {lfsr[14:0], lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10]};
+                            bist_i <= bist_i + 1'b1;
+                            if (bist_i == bist_n - 1'b1) state <= ST_BIST_DONE;
+                        end
+                        default: ;
+                    endcase
+                end
+                ST_BIST_DONE: begin
+                    mem_active <= 0;
+                    if (bist_full) game_valid <= 0;
+                    rp_pre[0] <= bist_errors[7:0];  rp_pre[1] <= bist_errors[15:8];
+                    rp_pre[2] <= bist_errors[23:16]; rp_pre[3] <= bist_errors[31:24];
+                    rp_pre[4] <= bist_first[7:0];   rp_pre[5] <= bist_first[15:8];
+                    rp_pre[6] <= bist_first[23:16]; rp_pre[7] <= bist_first[31:24];
+                    rp_pre[8] <= bist_exp; rp_pre[9] <= bist_got;
+                    rp_pre[10] <= phase[7:0]; rp_pre[11] <= phase[15:8];
+                    reply(bist_errors == 0 ? 8'd0 : 8'd1, 5'd12, SRC_NONE, 11'd0, ST_IDLE);
+                end
+
+                // ------------------------------------------------------
+                // SDRAM clock phase (MMCM fine phase shift, 1/56 VCO period)
+                // ------------------------------------------------------
+                ST_PHASE: begin
+                    if (phase_steps == 0) begin
+                        rp_pre[0] <= phase[7:0]; rp_pre[1] <= phase[15:8];
+                        reply(8'd0, 5'd2, SRC_NONE, 11'd0, ST_IDLE);
+                    end else begin
+                        ps_en <= 1;
+                        ps_incdec <= !phase_steps[15];
+                        state <= ST_PHASE_WAIT;
+                    end
+                end
+                ST_PHASE_WAIT: if (ps_done) begin
+                    if (phase_steps[15]) begin
+                        phase <= phase - 1'b1;
+                        phase_steps <= phase_steps + 1'b1;
+                    end else begin
+                        phase <= phase + 1'b1;
+                        phase_steps <= phase_steps - 1'b1;
+                    end
+                    state <= ST_PHASE;
+                end
+
+                // ------------------------------------------------------
+                // Subroutine: read one SD block (sr_lba) to sec_buf or loader
+                // ------------------------------------------------------
+                SR_ISSUE: begin
+                    sd_lba <= sr_lba;
+                    sd_rd_req <= 1;
+                    sr_idx <= 0;
+                    if (sd_busy) begin
+                        sd_rd_req <= 0;
+                        state <= SR_WAIT;
+                    end
+                end
+                SR_WAIT: if (sd_done) begin
+                    sr_err <= sd_err;
+                    if (!sr_to_loader) begin
+                        cache_valid <= !sd_err;
+                        cache_lba <= sr_lba;
+                    end
+                    state <= sr_ret;
+                end
+
+                // ------------------------------------------------------
+                // SPI flash operation (fl_op/fl_addr/fl_len set by caller)
+                // ------------------------------------------------------
+                ST_FL_GO: begin
+                    fl_go <= 1;
+                    state <= ST_FL_WAIT;
+                end
+                ST_FL_WAIT: if (fl_done) begin
+                    fl_wr_mode <= 0;
+                    fl_to_sec <= 0;
+                    state <= fl_ret;
+                end
+                ST_FL_DONE: begin
+                    rp_pre[0] <= fl_info[7:0];   rp_pre[1] <= fl_info[15:8];
+                    rp_pre[2] <= fl_info[23:16]; rp_pre[3] <= fl_info[31:24];
+                    reply(8'd0, 5'd4, cmd == CMD_FL_READ ? SRC_SEC : SRC_NONE,
+                          cmd == CMD_FL_READ ? {1'b0, fl_len} : 11'd0, ST_IDLE);
+                end
+                ST_REBOOT: begin
+                    // let the reply leave, then warm boot
+                    timer <= timer + 1'b1;
+                    if (timer == 24'(MS * 5)) iprog_go <= 1;
+                end
+
+                // ------------------------------------------------------
+                // Boot request left by another core: "K9BOOT", type, 0, index
+                // ------------------------------------------------------
+                ST_BOOTREQ: begin
+                    check_boot <= 0;
+                    sr_lba <= boot_lba;
+                    sr_to_loader <= 0;
+                    sr_ret <= ST_BOOTREQ_CHK;
+                    state <= SR_ISSUE;
+                end
+                ST_BOOTREQ_CHK: begin
+                    if (sr_err) state <= ST_IDLE;
+                    else begin f_addr <= 9'd0; f_ret <= ST_BOOTREQ_IDX; state <= SF_START; end
+                end
+                ST_BOOTREQ_IDX: begin
+                    if (f_val != 32'h4f42_394b) state <= ST_IDLE;          // "K9BO"
+                    else begin f_addr <= 9'd8; f_ret <= ST_BOOTREQ_GO; state <= SF_START; end
+                end
+                ST_BOOTREQ_GO: begin
+                    // f_val[15:0] = game index; clear the request, then start it
+                    sw_request <= 0;
+                    sw_lba <= boot_lba;
+                    sw_ret <= ST_GAME;
+                    sw_i <= 0;
+                    state <= SW_FILL;
+                end
+
+                // ------------------------------------------------------
+                // Game for another core: check the core is in flash, leave a
+                // boot request on the SD card, then warm boot into the core.
+                // ------------------------------------------------------
+                ST_XCORE: begin
+                    xcore_slot <= SLOT_GB;
+                    fl_op <= 3'd1; fl_addr <= SLOT_GB; fl_len <= 10'd128;
+                    fl_to_sec <= 1; sr_idx <= 0; cache_valid <= 0;
+                    fl_ret <= ST_XCORE_SCAN;
+                    cnt <= 0; wait_cnt <= 0; sync_sh <= 0;
+                    state <= ST_FL_GO;
+                end
+                ST_XCORE_SCAN: begin
+                    if (sync_sh == 32'haa99_5566) begin
+                        sw_request <= 1;
+                        sw_lba <= boot_lba;
+                        sw_ret <= ST_XCORE_BOOT;
+                        sw_i <= 0;
+                        state <= boot_lba != 0 ? SW_FILL : ST_GAME_FAIL;
+                    end else if (cnt == 128) begin
+                        p_row <= 25; p_col <= 0; p_msg <= MSG_NOCORE;
+                        p_ret <= ST_IDLE;
+                        state <= P_MSG;
+                    end else if (wait_cnt == 0) begin
+                        sb_ra <= cnt[8:0];
+                        wait_cnt <= 2;
+                    end else if (wait_cnt != 1) wait_cnt <= wait_cnt - 1'b1;
+                    else begin
+                        wait_cnt <= 0;
+                        sync_sh <= {sync_sh[23:0], sb_rd};
+                        cnt <= cnt + 1'b1;
+                    end
+                end
+                ST_XCORE_BOOT: begin
+                    iprog_addr <= xcore_slot;
+                    iprog_go <= !sr_err;
+                    if (sr_err) state <= ST_GAME_FAIL;
+                end
+
+                // ------------------------------------------------------
+                // Write a generated sector to sw_lba: a boot request for
+                // (game_type, sel_game) when sw_request, else zeros.
+                // For a request being consumed, f_val holds bytes 8..11.
+                // ------------------------------------------------------
+                SW_FILL: begin
+                    pk_we <= 1;
+                    pk_wa <= 11'd16 + sw_i;
+                    case (sw_i)
+                        0: pk_wd <= sw_request ? "K" : 8'h00;
+                        1: pk_wd <= sw_request ? "9" : 8'h00;
+                        2: pk_wd <= sw_request ? "B" : 8'h00;
+                        3: pk_wd <= sw_request ? "O" : 8'h00;
+                        4: pk_wd <= sw_request ? "O" : 8'h00;
+                        5: pk_wd <= sw_request ? "T" : 8'h00;
+                        6: pk_wd <= sw_request ? game_type : 8'h00;
+                        8: pk_wd <= sw_request ? sel_game[7:0] : 8'h00;
+                        9: pk_wd <= sw_request ? sel_game[15:8] : 8'h00;
+                        default: pk_wd <= 8'h00;
+                    endcase
+                    sw_i <= sw_i + 1'b1;
+                    if (sw_i == 511) state <= SW_ISSUE;
+                end
+                SW_ISSUE: begin
+                    sd_wr_mode <= 1;
+                    sd_lba <= sw_lba;
+                    sd_wr_req <= 1;
+                    cache_valid <= 0;
+                    if (sd_busy) begin
+                        sd_wr_req <= 0;
+                        state <= SW_WAIT;
+                    end
+                end
+                SW_WAIT: if (sd_done) begin
+                    sd_wr_mode <= 0;
+                    sr_err <= sd_err;
+                    if (!sw_request) begin
+                        // consumed request: start the game it named
+                        sel_game <= f_val[15:0];
+                        state <= (f_val[15:0] < game_count) ? sw_ret : ST_IDLE;
+                    end else state <= sw_ret;
+                end
+
+                // ------------------------------------------------------
+                // Painter
+                // ------------------------------------------------------
+                P_FILL: begin
+                    // rows p_row..p_row_end, cols 0..39 := p_char
+                    text_addr <= {p_row, p_col};
+                    text_wdata <= p_char;
+                    text_we <= 1;
+                    if (p_col == 39) begin
+                        p_col <= 0;
+                        if (p_row == p_row_end) state <= p_ret;
+                        else p_row <= p_row + 1'b1;
+                    end else p_col <= p_col + 1'b1;
+                end
+                P_MSG: begin
+                    msg_ra <= {p_msg, p_col};
+                    wait_cnt <= 1;
+                    state <= P_MSG_WAIT;
+                end
+                P_MSG_WAIT: begin
+                    if (wait_cnt != 0) wait_cnt <= wait_cnt - 1'b1;
+                    else begin
+                        text_addr <= {p_row, p_col};
+                        text_wdata <= msg_rd;
+                        text_we <= 1;
+                        if (p_col == 39) begin
+                            p_col <= 0;
+                            state <= p_ret;
+                        end else begin
+                            p_col <= p_col + 1'b1;
+                            state <= P_MSG;
+                        end
+                    end
+                end
+                P_NUM: begin
+                    // p_digits digits of p_bcd, least significant first, ending
+                    // at column p_col; leading zeros become spaces unless p_zero.
+                    text_addr <= {p_row, p_col};
+                    text_wdata <= (p_zero || p_first || p_bcd != 0) ? {4'h3, p_bcd[3:0]} : 8'h20;
+                    text_we <= 1;
+                    p_first <= 0;
+                    p_bcd <= {4'd0, p_bcd[19:4]};
+                    p_col <= p_col - 1'b1;
+                    p_digits <= p_digits - 1'b1;
+                    if (p_digits == 1) state <= p_ret;
+                end
+                P_ENTRY: begin
+                    // row p_row shows game p_idx: " 0001 name..."
+                    if (cache_valid && cache_lba == dir_lba + p_idx[15:3]) begin
+                        sr_err <= 0;
+                        state <= P_ENTRY_READ;
+                    end else begin
+                        sr_lba <= dir_lba + p_idx[15:3];
+                        sr_to_loader <= 0;
+                        sr_ret <= P_ENTRY_READ;
+                        state <= SR_ISSUE;
+                    end
+                end
+                P_ENTRY_READ: begin
+                    // number in columns 1..4, name from column 6
+                    p_col <= 6;
+                    cnt <= 0;
+                    p_name_end <= sr_err;
+                    state <= P_ENTRY_NAME;
+                end
+                P_ENTRY_NAME: begin
+                    sb_ra <= {p_idx[2:0], cnt[5:0]};
+                    wait_cnt <= 1;
+                    state <= P_ENTRY_NAME_WAIT;
+                end
+                P_ENTRY_NAME_WAIT: begin
+                    if (wait_cnt != 0) wait_cnt <= wait_cnt - 1'b1;
+                    else begin
+                        text_addr <= {p_row, p_col};
+                        text_we <= 1;
+                        if (p_name_end || sb_rd == 0) begin
+                            p_name_end <= 1;
+                            text_wdata <= 8'h20;
+                        end else text_wdata <= printable(sb_rd);
+                        cnt <= cnt + 1'b1;
+                        if (p_col == 39) begin
+                            // number, right aligned at column 4
+                            p_col <= 4;
+                            p_first <= 1;
+                            p_bcd <= bcd5(p_idx + 1'b1);
+                            p_digits <= 4;
+                            p_zero <= 1;
+                            state <= P_NUM;
+                        end else begin
+                            p_col <= p_col + 1'b1;
+                            state <= P_ENTRY_NAME;
+                        end
+                    end
+                end
+                P_HL: begin
+                    text_addr <= {p_row, p_col};
+                    wait_cnt <= 1;
+                    state <= P_HL_WAIT;
+                end
+                P_HL_WAIT: begin
+                    if (wait_cnt != 0) wait_cnt <= wait_cnt - 1'b1;
+                    else begin
+                        text_we <= 1;
+                        if (p_col == 0) text_wdata <= p_on ? 8'h90 : 8'h20;
+                        else text_wdata <= {p_on, text_rdata[6:0]};
+                        if (p_col == 39) begin
+                            p_col <= 0;
+                            state <= p_ret;
+                        end else begin
+                            p_col <= p_col + 1'b1;
+                            state <= P_HL;
+                        end
+                    end
+                end
+
+                // ------------------------------------------------------
+                // Full menu render
+                // ------------------------------------------------------
+                R_START: begin
+                    r_step <= 0;
+                    r_line <= 0;
+                    p_col <= 0;
+                    p_row <= 2; p_row_end <= 29; p_char <= 8'h20;
+                    p_ret <= R_STEP;
+                    state <= P_FILL;
+                end
+                R_STEP: begin
+                    r_step <= r_step + 1'b1;
+                    p_ret <= R_STEP;
+                    p_col <= 0;
+                    case (r_step)
+                        0: begin
+                            if (!sd_ok) begin p_row <= 5; p_msg <= MSG_NOSD; state <= P_MSG; end
+                            else if (!lib_valid) begin p_row <= 5; p_msg <= MSG_NOLIB; state <= P_MSG; end
+                            else if (game_count == 0) begin p_row <= 5; p_msg <= MSG_EMPTY; state <= P_MSG; end
+                            else begin
+                                // list entries
+                                if (page_base + r_line < game_count && r_line < PAGE) begin
+                                    p_row <= 5'(LIST_ROW + r_line);
+                                    p_idx <= page_base + r_line;
+                                    r_line <= r_line + 1'b1;
+                                    r_step <= 0;
+                                    state <= P_ENTRY;
+                                end
+                            end
+                        end
+                        1: if (sd_ok && !lib_valid) begin p_row <= 7; p_msg <= MSG_HOWTO1; state <= P_MSG; end
+                        2: if (sd_ok && !lib_valid) begin p_row <= 8; p_msg <= MSG_HOWTO2; state <= P_MSG; end
+                        3: begin p_row <= 26; p_msg <= MSG_RULE; state <= P_MSG; end
+                        4: begin p_row <= 27; p_msg <= MSG_FOOTER; state <= P_MSG; end
+                        5: begin
+                            p_row <= 27; p_col <= 8; p_first <= 1;
+                            p_bcd <= bcd5(page_index + 1'b1); p_digits <= 3; p_zero <= 0;
+                            state <= P_NUM;
+                        end
+                        6: begin
+                            p_row <= 27; p_col <= 12; p_first <= 1;
+                            p_bcd <= bcd5(page_total); p_digits <= 3; p_zero <= 0;
+                            state <= P_NUM;
+                        end
+                        7: begin
+                            p_row <= 27; p_col <= 27; p_first <= 1;
+                            p_bcd <= bcd5(game_count); p_digits <= 5; p_zero <= 0;
+                            state <= P_NUM;
+                        end
+                        8: begin p_row <= 28; p_msg <= MSG_HELP1; state <= P_MSG; end
+                        9: begin p_row <= 29; p_msg <= MSG_HELP2; state <= P_MSG; end
+                        10: if (sd_ok && lib_valid && game_count != 0) begin
+                            p_row <= 5'(LIST_ROW + cursor - page_base);
+                            p_on <= 1;
+                            state <= P_HL;
+                        end
+                        default: state <= r_ret;
+                    endcase
+                end
+
+                // ------------------------------------------------------
+                // Settings page render
+                // ------------------------------------------------------
+                S_START: begin
+                    r_step <= 0;
+                    p_col <= 0;
+                    p_row <= 2; p_row_end <= 29; p_char <= 8'h20;
+                    p_ret <= S_STEP;
+                    state <= P_FILL;
+                end
+                S_STEP: begin
+                    r_step <= r_step + 1'b1;
+                    p_ret <= S_STEP;
+                    p_col <= 0;
+                    case (r_step)
+                        0: begin p_row <= 4; p_msg <= MSG_SETUP; state <= P_MSG; end
+                        1: begin p_row <= 8; p_msg <= MSG_ASPECT + aspect; state <= P_MSG; end
+                        2: begin p_row <= 10; p_msg <= MSG_SCAN + scanlines; state <= P_MSG; end
+                        3: begin p_row <= 26; p_msg <= MSG_RULE; state <= P_MSG; end
+                        4: begin p_row <= 28; p_msg <= MSG_SETHELP1; state <= P_MSG; end
+                        5: begin p_row <= 29; p_msg <= MSG_SETHELP2; state <= P_MSG; end
+                        6: begin p_row <= set_item ? 5'd10 : 5'd8; p_on <= 1; state <= P_HL; end
+                        default: begin
+                            // a network CMD_SETTINGS that re-rendered the page still replies
+                            if (cmd == CMD_SETTINGS && rx_settings_reply) begin
+                                rx_settings_reply <= 0;
+                                reply(8'd0, 5'd0, SRC_STATUS, 11'd48, ST_IDLE);
+                            end else state <= ST_IDLE;
+                        end
+                    endcase
+                end
+
+                // ------------------------------------------------------
+                // Reply engine
+                // ------------------------------------------------------
+                RP_START: begin
+                    rp_i <= 0;
+                    if (!tx_room) state <= rp_ret;        // drop reply, host retries
+                    else begin
+                        tx_din <= rp_total[7:0];
+                        tx_wr_en <= 1;
+                        state <= RP_LEN1;
+                    end
+                end
+                RP_LEN1: begin
+                    tx_din <= rp_total[15:8];
+                    tx_wr_en <= 1;
+                    state <= RP_HDR;
+                end
+                RP_HDR: begin
+                    tx_wr_en <= 1;
+                    case (rp_i[2:0])
+                        0: tx_din <= "K";
+                        1: tx_din <= "9";
+                        2: tx_din <= "G";
+                        3: tx_din <= rp_cmd;
+                        4: tx_din <= hdr[4];
+                        5: tx_din <= hdr[5];
+                        6: tx_din <= rp_result;
+                        default: tx_din <= 8'h00;
+                    endcase
+                    rp_i <= rp_i + 1'b1;
+                    if (rp_i == 7) begin
+                        rp_i <= 0;
+                        state <= rp_pre_len != 0 ? RP_PRE : (rp_bulk_len != 0 ? RP_BULK : RP_COMMIT);
+                    end
+                end
+                RP_PRE: begin
+                    tx_wr_en <= 1;
+                    tx_din <= rp_pre[rp_i[3:0]];
+                    rp_i <= rp_i + 1'b1;
+                    if (rp_i == 11'(rp_pre_len) - 1'b1) begin
+                        rp_i <= 0;
+                        state <= rp_bulk_len != 0 ? RP_BULK : RP_COMMIT;
+                    end
+                end
+                RP_BULK: begin
+                    // present the source address for byte rp_i
+                    wait_cnt <= 1;
+                    case (rp_src)
+                        SRC_SEC: sb_ra <= rp_i[8:0];
+                        SRC_TEXT: text_addr <= 11'(rp_base + rp_i);
+                        SRC_FB: fb_rd_addr <= rp_base + rp_i;
+                        SRC_MEM: begin
+                            mem_oe <= 1;
+                            wait_cnt <= 7;
+                        end
+                        default: wait_cnt <= 0;
+                    endcase
+                    state <= RP_BULK_WAIT;
+                end
+                RP_BULK_WAIT: begin
+                    if (rp_src == SRC_MEM && wait_cnt == 5) mem_oe <= 0;
+                    if (wait_cnt != 0) begin
+                        wait_cnt <= wait_cnt - 1'b1;
+                    end else if (rp_src != SRC_FB || (fb_rd_valid && fb_rd_addr_q == fb_rd_addr)) begin
+                        tx_wr_en <= 1;
+                        case (rp_src)
+                            SRC_STATUS: tx_din <= status_byte;
+                            SRC_SEC: tx_din <= sb_rd;
+                            SRC_TEXT: tx_din <= text_rdata;
+                            SRC_FB: tx_din <= {2'b00, fb_rd_data};
+                            SRC_MEM: begin
+                                tx_din <= mem_dout;
+                                mem_addr <= mem_addr + 1'b1;
+                            end
+                            default: tx_din <= 8'h00;
+                        endcase
+                        rp_i <= rp_i + 1'b1;
+                        state <= rp_i == rp_bulk_len - 1'b1 ? RP_COMMIT : RP_BULK;
+                    end
+                end
+                RP_COMMIT: begin
+                    tx_commit <= 1;
+                    state <= rp_ret;
+                end
+
+                default: state <= ST_IDLE;
+            endcase
+        end
+    end
+endmodule
