@@ -1,6 +1,7 @@
-# Non-project Vivado build for the K9+ NES console.
+# Non-project Vivado build for the K9+ GB/GBC console.
 set root [file normalize [file join [file dirname [info script]] ..]]
 set out [file join $root build gb]
+set part xc7a50t-fgg484-1
 set nt [file join $root third_party nestang src]
 set eth [file join $root third_party verilog-ethernet]
 file mkdir $out
@@ -11,6 +12,8 @@ set font_mem [file join $root rtl font8x8.mem]
 set menu_mem [file join $root rtl menu_text.mem]
 set boot_hex [file join $root rtl gb cgb_boot.hex]
 set g [file join $root third_party gameboy rtl]
+set gb_core [file join $g gb.v]
+set gb_cart [file join $g cart.v]
 set defines [list K9_BUILD_ID=32'h[format %08x $build_id] \
     K9_FONT_MEM=\"$font_mem\" K9_MENU_MEM=\"$menu_mem\" K9_GB_BOOT_HEX=\"$boot_hex\"]
 puts "K9GB_BUILD_ID=[format %08x $build_id]"
@@ -35,9 +38,9 @@ read_vhdl [list \
     [file join $g speedcontrol.vhd] [file join $g bus_savestates.vhd] \
     [file join $g reg_savestates.vhd] [file join $g gb_statemanager.vhd] [file join $g gb_savestates.vhd]]
 read_verilog -sv [list \
-    [file join $g gb.v] [file join $g video.v] [file join $g timer.v] [file join $g sprites.v] \
+    $gb_core [file join $g video.v] [file join $g timer.v] [file join $g sprites.v] \
     [file join $g sprites_extra.v] [file join $g sprites_extra_store.v] [file join $g hdma.v] \
-    [file join $g link.v] [file join $root rtl gb codes_stub.sv] [file join $root build gb_src megaswizzle.sv] [file join $g cart.v] \
+    [file join $g link.v] [file join $root rtl gb codes_stub.sv] [file join $root build gb_src megaswizzle.sv] $gb_cart \
     {*}[glob [file join $g mappers *.v]] {*}[glob [file join $root build gb_src rocket.sv]]]
 read_verilog -sv [list \
     [file join $nt hdmi2 audio_clock_regeneration_packet.sv] [file join $nt hdmi2 audio_info_frame.sv] \
@@ -60,14 +63,29 @@ read_verilog -sv [list \
     rtl/gb/sdram_gb.sv \
     rtl/gb/gb_video.sv \
     rtl/gb/k9gb_top.sv]
+
+# Vivado 2019.1 crashes when it synthesizes the board shell with the GB or
+# cartridge logic inlined. Link the two out-of-context netlists after synthesis.
+foreach {top source} [list gb $gb_core cart_top $gb_cart] {
+    synth_design -top $top -part $part -mode out_of_context -verilog_define $defines
+    write_checkpoint -force [file join $out ${top}_ooc.dcp]
+    set stub [file join $out ${top}_stub.v]
+    write_verilog -force -mode synth_stub $stub
+    close_design
+    remove_files [get_files $source]
+    read_verilog $stub
+}
+
 # board constraints without the NES-only SDRAM multicycle paths
 set fh [open constraints/k9nes.xdc]; set xdc [read $fh]; close $fh
 set xdc [string range $xdc 0 [expr {[string first "# NES clock -> SDRAM controller" $xdc] - 1}]]
 set fh [open [file join $out k9gb.xdc] w]; puts $fh $xdc; close $fh
 read_xdc [file join $out k9gb.xdc]
 
-synth_design -top k9gb_top -part xc7a50t-fgg484-1 -flatten_hierarchy rebuilt \
+synth_design -top k9gb_top -part $part -flatten_hierarchy rebuilt \
     -verilog_define $defines
+read_checkpoint -cell gb [file join $out gb_ooc.dcp]
+read_checkpoint -cell cart [file join $out cart_top_ooc.dcp]
 # One clock-capable input feeds the three MMCMs of clock column X0.
 set_property CLOCK_DEDICATED_ROUTE BACKBONE [get_nets -of_objects [get_pins clocks/nes_mmcm/CLKIN1]]
 if {[info exists ::env(K9_ILA)]} {

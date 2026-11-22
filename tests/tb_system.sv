@@ -123,6 +123,18 @@ module tb_system;
     wire ps_en, ps_incdec;
     always @(posedge clk) ps_done <= ps_en;
 
+    // The cross-core check reads a flash header and looks for its sync word.
+    wire fl_go, iprog_go;
+    wire [23:0] fl_addr, iprog_addr;
+    logic [7:0] flash_index = 130;
+    localparam logic [7:0] FLASH_SYNC [0:3] = '{8'haa, 8'h99, 8'h55, 8'h66};
+    wire [7:0] fl_rd_data = flash_index >= 48 && flash_index < 52
+                          ? FLASH_SYNC[flash_index - 48] : 8'hff;
+    always @(posedge clk) begin
+        if (fl_go) flash_index <= 0;
+        else if (flash_index < 130) flash_index <= flash_index + 1'b1;
+    end
+
     wire nes_run, menu_on;
     wire [11:0] joy1, joy2;
     wire [1:0] led;
@@ -143,6 +155,8 @@ module tb_system;
         .mem_active, .mem_addr, .mem_we, .mem_oe, .mem_din, .mem_dout,
         .sdram_busy(1'b0),
         .ps_en, .ps_incdec, .ps_done,
+        .fl_go, .fl_addr, .fl_done(flash_index == 129), .fl_info(32'd0),
+        .fl_rd_data, .fl_rd_valid(flash_index < 128), .iprog_go, .iprog_addr,
         .led
     );
 
@@ -390,6 +404,22 @@ module tb_system;
         send(8'h51, -16'sd5);
         wait_reply(8'h51, r);
         check({r[9], r[8]} == 16'hfffb, "PHASE -5 steps");
+
+        // ---- select a GB entry and verify the request persisted before IPROG
+        begin
+            int lib_header, directory, boot_sector;
+            lib_header = dut.lib_base * 512;
+            directory = lib_header + u32(lib_header + 16) * 512;
+            boot_sector = lib_header + u32(lib_header + 32) * 512;
+            card.mem[directory + 2 * 64 + 60] = 8'd2;
+            send(8'h13);
+            wait_reply(8'h13, r);
+            send(8'h31, 2);
+            wait (iprog_go);
+            check(fl_addr == 24'h400000 && iprog_addr == 24'h400000, "GB selection warm boots to slot 0x400000");
+            check(u32(boot_sector) == 32'h4f42_394b && u32(boot_sector + 4) == 32'h0002_544f &&
+                  u32(boot_sector + 8) == 32'd2, "GB boot request contains the selected game index");
+        end
 
         $display("tb_system: %0d errors", errors);
         if (errors == 0) $display("TB_SYSTEM_PASS");
