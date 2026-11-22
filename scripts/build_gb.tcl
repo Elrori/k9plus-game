@@ -28,7 +28,7 @@ read_verilog [list \
     [file join $eth axis_gmii_tx.v]]
 
 # MiSTer Gameboy core (unmodified) + hdmi from NESTang
-read_vhdl -vhdl2008 [file join $g gbc_snd.vhd]
+read_vhdl [file join $root build gb_src gbc_snd.vhd]
 read_vhdl [list \
     [file join $g T80 T80_Pack.vhd] [file join $g T80 T80_ALU.vhd] [file join $g T80 T80_MCode.vhd] \
     [file join $g T80 T80_Reg.vhd] [file join $g T80 T80.vhd] [file join $g T80 GBse.vhd] \

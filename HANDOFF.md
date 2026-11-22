@@ -22,12 +22,26 @@
   - PC 网口不掉链，说明 PHY 没被复位。
   - JTAG 检测不到调试集线器（无论 ILA 挂在 RX 时钟还是 NES 时钟上）。
   - JTAG 启动时预留的启动请求，热重启后没有被消耗，说明我们的设计没有真正跑起来。
-- **新进展（2026-11-22）**：
-  - 用户看到热重启后的 LED 图案与收音机固件一致，说明 IPROG 回到了地址 0，WBSTAR 没有生效。
-  - 用 ICAP 写入 WBSTAR 后，JTAG 读回仍是 0。
-  - ICAPE2 被 Vivado 放在了 ICAP_X0Y1（有 X0Y0 和 X0Y1 两个位置）。推测只有 X0Y0 有效，已在 xdc 中加 `LOC ICAP_X0Y0`，正在重建验证。
-  - 调试工具：命令 0x66（ICAP_RAW，下发原始命令字，硬件会做位交换）；`tests/icap_trials.py` 自动判断是否跳转成功（看启动请求有没有被消耗）。
-  - 注意：ICAP_RAW 和 REBOOT 执行后，系统状态机会停在 ST_REBOOT，不再回包，需要用 JTAG 重新下载。
+- **最新结论（2026-11-22，交接时）**：
+  - IPROG 能执行（BOOT_STATUS：IPROG=1、无回退、CRC 正常），但**总是加载 Flash 0 地址**，也就是用户的收音机固件。用户观察到的 LED 图案（P17、V20 灭，V22、U21 亮）与收音机一致。
+  - 已排除的原因：
+    1. ICAP 位置：xdc 已加 `LOC ICAP_X0Y0`，在 X0Y0 和 X0Y1 都失败；
+    2. 只发 UG470 标准序列，或多加 NOOP（`tests/icap_trials.py`）；
+    3. 把镜像文件头里写入的 WBSTAR 改成 0x400000（`build/k9nes_slot4m.bin`）；
+    4. WBSTAR 设成 0x100000 或 0x040000，检验是否左移后截断。
+  - 关键实验：WBSTAR=0xC00000（空白区）时也**不触发回退**，照样加载 0 地址。说明配置逻辑实际使用的地址是 0，ICAP 写入的 WBSTAR 没被采用。
+  - 用 ICAP 写入 WBSTAR 后，JTAG 读回是 0。不过镜像文件头本身也会把 WBSTAR 写成 0，所以这个读回不一定可信。
+  - 下一步建议：
+    - 检查 `k9_iprog` 在仿真里的 I/CSIB 波形（unisim ICAPE2 模型）；
+    - 试一下「CSIB 每个字之间拉高一拍」的写法；
+    - 试 ICAP_WIDTH X8 加逐字节写入；
+    - 用 JTAG 读 REGISTER.COR1 / CTL0 / WBSTAR 的时序：写入之后、IPROG 之前读；
+    - 查阅 XAPP1247、UG470 第 7 章。
+    - 也可以绕开 MultiBoot：把 NES 和 GB 两个核心做进同一个位流（资源够：NES 用了 37% LUT），在菜单里切换。这是可靠的后备方案。
+- **板子当前状态**：
+  - 最近一次 REBOOT 后板上运行的是收音机固件，需要 `.\program.ps1` 用 JTAG 重新下载 NES。
+  - Flash 0x400000 目前是 `k9nes_slot4m.bin`（文件头改过的 NES 镜像）。
+  - SD 游戏库里可能还留着一个启动请求（game 3，LBA 为库起始扇区+1），NES 启动时会自动加载这个游戏并清除请求。
 - **相关文件**：`rtl/spi_flash.sv` 中的 `k9_iprog`、`build/jtag_status.tcl`、`build/ila.tcl`。
 - Flash 布局：0 = 用户的 FM 收音机固件（尚未替换），0x400000 = GB 核心槽（目前放的是诊断位流）。
 
