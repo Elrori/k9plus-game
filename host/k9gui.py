@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""K9+ desktop ROM manager and Ethernet keyboard pad (standard-library only).
+
+All socket I/O belongs to one worker. In particular, PAD never races a sector
+reply from a second socket; transfers release the pad and suspend input.
+Tk widgets are only read/updated by the Tk main thread.
+"""
+from __future__ import annotations
+
+import contextlib
+import pathlib
+import queue
+import struct
+import threading
+import time
+from types import SimpleNamespace
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+import k9game as k
+
+
+class EventLog:
+    def __init__(self, events):
+        self.events = events
+        self.pending = ""
+
+    def write(self, value):
+        self.pending += value.replace("\r", "\n")
+        while "\n" in self.pending:
+            line, self.pending = self.pending.split("\n", 1)
+            if line.strip():
+                self.events.put(("log", line))
+        return len(value)
+
+    def flush(self):
+        if self.pending.strip():
+            self.events.put(("log", self.pending))
+        self.pending = ""
+
+
+class BoardWorker(threading.Thread):
+    def __init__(self, events):
+        super().__init__(name="K9 Ethernet", daemon=True)
+        self.events = events
+        self.tasks = queue.Queue()
+        self.stop = threading.Event()
+        self.board = None
+        self.lock = threading.Lock()
+        self.joy = 0
+        self.pad_active = False
+
+    def set_pad(self, joy, active):
+        with self.lock:
+            self.joy, self.pad_active = joy, active
+
+    def progress(self, label):
+        def update(done, total):
+            self.events.put(("progress", (label, done, total)))
+        return update
+
+    def refresh(self, reload=False):
+        if reload:
+            self.board.lib_reload()
+        _, raw = self.board.request(k.CMD_PING)
+        status = k.Status.parse(raw)
+        games = []
+        if raw[44] & 2:
+            vol, directory = k.native_volume(self.board)
+            entries = [e for e in vol.entries(directory) if not e.is_dir and
+                       not e.slot.entry[11] & 6 and e.size >= 16 and
+                       pathlib.Path(e.name).suffix.lower() in (".nes", ".gb", ".gbc")]
+            for index, entry in enumerate(entries[:512]):
+                games.append((index, entry.name, pathlib.Path(entry.name).suffix[1:].upper(), entry.size))
+            mode = "原始文件 /rom"
+        elif status.lib_valid:
+            base = struct.unpack_from("<I", raw, 40)[0]
+            header = self.board.sd_read(base)
+            if header[:8] != k.LIB_MAGIC:
+                raise k.K9Error("游戏库头无效，请刷新或重新插入 SD 卡")
+            count, directory = struct.unpack_from("<II", header, 12)
+            if count > 65535:
+                raise k.K9Error("游戏库条目数异常")
+            for sector in range(-(-count // 8)):
+                data = self.board.sd_read(base + directory + sector)
+                for n in range(min(8, count - sector * 8)):
+                    record = data[n * 64:(n + 1) * 64]
+                    name = record[:48].split(b"\0", 1)[0].decode("ascii", "replace")
+                    kind = {0: "NES", 1: "NES", 2: "GB", 3: "GBC"}.get(record[60], "?")
+                    games.append((sector * 8 + n, name, kind, struct.unpack_from("<I", record, 52)[0]))
+            mode = "旧版 K9NES.LIB（导入后使用 /rom）"
+        else:
+            mode = "尚无游戏目录，导入时自动创建 /rom"
+        self.events.put(("library", (games, mode)))
+        self.events.put(("status", status))
+
+    def execute(self, action, data):
+        if action == "connect":
+            if self.board:
+                self.board.close()
+            self.board = None
+            board = k.K9Game(bind=data[0] or None, ip=data[1] or None)
+            try:
+                board.status()
+            except Exception:
+                board.close()
+                raise
+            self.board = board
+            self.events.put(("connected", (board.bind, board.target[0])))
+            self.refresh()
+            return
+        if action == "disconnect":
+            if self.board:
+                self.board.pad(0)
+                self.board.close()
+                self.board = None
+            self.events.put(("disconnected", None))
+            return
+        if self.board is None:
+            raise k.K9Error("请先连接设备")
+        if action == "refresh":
+            self.refresh(reload=True)
+        elif action == "upload":
+            paths, replace, verify = data
+            args = SimpleNamespace(roms=paths, replace=replace, verify=verify, raw=False, legacy=False)
+            k.cmd_sd_write(self.board, args)
+            self.refresh()
+        elif action == "delete":
+            k.cmd_sd_delete(self.board, SimpleNamespace(names=data))
+            self.refresh()
+        elif action == "start":
+            self.board.send(k.CMD_SELECT, data)
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                try:
+                    status = self.board.status()
+                except k.K9Error:
+                    continue  # Flash reconfiguration briefly drops Ethernet.
+                self.events.put(("status", status))
+                if status.load_error:
+                    raise k.K9Error("游戏加载失败：ROM 损坏、超出容量或不受核心支持")
+                if status.current_game == data and status.loader_done and status.state == 2:
+                    self.events.put(("play", None))
+                    return
+                time.sleep(0.08)
+            raise k.K9Error("游戏启动超时，请刷新状态检查板卡")
+        elif action == "menu":
+            self.board.send(k.CMD_MENU, 1)
+        elif action == "resume":
+            self.board.request(k.CMD_MENU, 0)
+            self.events.put(("play", None))
+        elif action == "reset":
+            self.board.request(k.CMD_RESET)
+        elif action == "settings":
+            self.board.request(k.CMD_SETTINGS, data)
+        elif action == "screenshot":
+            k.cmd_screenshot(self.board, SimpleNamespace(output=data))
+            self.events.put(("log", f"截图已保存：{data}"))
+
+    def run(self):
+        last_pad, last_status = 0.0, 0.0
+        log = EventLog(self.events)
+        while not self.stop.is_set():
+            try:
+                task = self.tasks.get(timeout=0.008)
+            except queue.Empty:
+                task = None
+            if task:
+                action, data = task
+                self.events.put(("busy", action))
+                original_progress = k.progress_bar
+                try:
+                    if self.board:
+                        self.board.pad(0)
+                    k.progress_bar = self.progress
+                    with contextlib.redirect_stdout(log):
+                        self.execute(action, data)
+                    self.events.put(("done", action))
+                except Exception as exc:
+                    self.events.put(("error", str(exc)))
+                finally:
+                    k.progress_bar = original_progress
+                    log.flush()
+                    self.events.put(("idle", None))
+                    last_status = time.monotonic()
+            now = time.monotonic()
+            if self.board and now - last_pad >= 0.016:
+                with self.lock:
+                    joy = self.joy if self.pad_active else 0
+                try:
+                    self.board.pad(joy)
+                except OSError as exc:
+                    self.events.put(("log", f"手柄发送失败：{exc}"))
+                    self.board.close(); self.board = None
+                    self.events.put(("disconnected", None))
+                last_pad = now
+            if self.board and now - last_status >= 3:
+                try:
+                    self.events.put(("status", self.board.status()))
+                except (k.K9Error, OSError) as exc:
+                    self.events.put(("log", f"状态暂不可用：{exc}"))
+                last_status = now
+        if self.board:
+            try:
+                self.board.pad(0)
+            finally:
+                self.board.close()
+
+
+class K9App:
+    BG = "#f3f5f9"
+    INK = "#182334"
+    BLUE = "#2469df"
+
+    def __init__(self, root):
+        self.root = root
+        root.title("K9+ 游戏中心 · NES / GB / GBC")
+        root.geometry("1080x760")
+        root.minsize(900, 650)
+        root.configure(background=self.BG)
+        self.events = queue.Queue()
+        self.worker = BoardWorker(self.events)
+        self.connected = False
+        self.busy = False
+        self.pending = False
+        self.games = []
+        self.native = False
+        self.held = set()
+        self.mouse_joy = 0
+        self.closing = False
+        self.buttons = []
+        self.bind_ip = tk.StringVar(value=k.guess_bind_address())
+        self.target_ip = tk.StringVar(value=k.DEFAULT_FPGA_IP)
+        self.filter = tk.StringVar()
+        self.verify = tk.BooleanVar(value=True)
+        self.replace = tk.BooleanVar(value=False)
+        self.pad_enabled = tk.BooleanVar(value=True)
+        self.info = tk.StringVar(value="尚未连接 · 请确认板卡已上电、网线已连接")
+        self.task = tk.StringVar(value="就绪")
+        self.mode = tk.StringVar(value="将 .nes / .gb / .gbc 原始文件放进 FAT32 卡的 rom 文件夹即可")
+        self.pad_label = tk.StringVar(value="点击手柄区域，启用键盘输入")
+        self._build()
+        self.filter.trace_add("write", lambda *_: self._populate())
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        self.worker.start()
+        root.after(40, self._events)
+
+    def _button(self, parent, text, command, **kw):
+        b = ttk.Button(parent, text=text, command=command, **kw)
+        self.buttons.append(b)
+        return b
+
+    def _build(self):
+        style = ttk.Style()
+        style.theme_use("clam")
+        style.configure("TFrame", background=self.BG)
+        style.configure("TLabel", background=self.BG, foreground=self.INK, font=("Microsoft YaHei UI", 10))
+        style.configure("TButton", font=("Microsoft YaHei UI", 10), padding=(10, 6))
+        style.configure("TCheckbutton", background=self.BG, font=("Microsoft YaHei UI", 9))
+        style.configure("Treeview", font=("Microsoft YaHei UI", 10), rowheight=30, borderwidth=0)
+        style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 10, "bold"), padding=7)
+        outer = ttk.Frame(self.root, padding=20); outer.pack(fill="both", expand=True)
+        header = ttk.Frame(outer); header.pack(fill="x")
+        ttk.Label(header, text="K9+ 游戏中心", font=("Microsoft YaHei UI", 21, "bold")).pack(side="left")
+        ttk.Label(header, text="NES  /  GB  /  GBC", foreground="#69778a").pack(side="left", padx=20, pady=(10, 0))
+        connection = ttk.Frame(outer); connection.pack(fill="x", pady=(16, 8))
+        ttk.Label(connection, text="本机网卡").pack(side="left")
+        self.bind_entry = ttk.Entry(connection, textvariable=self.bind_ip, width=18); self.bind_entry.pack(side="left", padx=(8, 16))
+        ttk.Label(connection, text="板卡 IP").pack(side="left")
+        self.target_entry = ttk.Entry(connection, textvariable=self.target_ip, width=18); self.target_entry.pack(side="left", padx=8)
+        self.connect_button = ttk.Button(connection, text="连接设备", command=self.connect); self.connect_button.pack(side="left", padx=8)
+        self._button(connection, "刷新列表", lambda: self.submit("refresh")).pack(side="right")
+        ttk.Label(outer, textvariable=self.info, foreground="#526278").pack(anchor="w", pady=(0, 14))
+        body = ttk.Frame(outer); body.pack(fill="both", expand=True)
+        left = ttk.Frame(body); left.pack(side="left", fill="both", expand=True, padx=(0, 18))
+        right = ttk.Frame(body, width=292); right.pack(side="right", fill="y"); right.pack_propagate(False)
+        search = ttk.Frame(left); search.pack(fill="x", pady=(0, 8))
+        ttk.Label(search, text="SD 卡游戏", font=("Microsoft YaHei UI", 12, "bold")).pack(side="left")
+        ttk.Entry(search, textvariable=self.filter, width=25).pack(side="right")
+        ttk.Label(search, text="搜索  ").pack(side="right")
+        table = ttk.Frame(left); table.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(table, columns=("name", "kind", "size"), show="headings", selectmode="extended")
+        for key, text, width in (("name", "游戏名称", 330), ("kind", "平台", 55), ("size", "大小", 85)):
+            self.tree.heading(key, text=text); self.tree.column(key, width=width, minwidth=45, stretch=key == "name")
+        scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.pack(side="left", fill="both", expand=True); scroll.pack(side="right", fill="y")
+        self.tree.bind("<Double-1>", lambda _: self.start_game())
+        ttk.Label(left, textvariable=self.mode, wraplength=580, foreground="#69778a", font=("Microsoft YaHei UI", 9)).pack(anchor="w", pady=8)
+        actions = ttk.Frame(left); actions.pack(fill="x")
+        self._button(actions, "＋ 导入文件", self.import_files).pack(side="left", padx=(0, 6))
+        self._button(actions, "导入文件夹", self.import_folder).pack(side="left", padx=(0, 6))
+        self._button(actions, "删除所选", self.delete_games).pack(side="left")
+        self._button(actions, "▶ 启动", self.start_game).pack(side="right")
+        options = ttk.Frame(left); options.pack(fill="x", pady=8)
+        ttk.Checkbutton(options, text="写后读回校验", variable=self.verify).pack(side="left")
+        ttk.Checkbutton(options, text="允许替换同名文件", variable=self.replace).pack(side="left", padx=16)
+        ttk.Label(right, text="以太网键盘手柄", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(0, 8))
+        self.pad = tk.Canvas(right, width=288, height=182, background="#17253c", highlightthickness=3, highlightbackground="#d7deea", highlightcolor=self.BLUE, takefocus=True)
+        self.pad.pack(fill="x")
+        self.pad.create_text(144, 22, text="K9+  CONTROLLER", fill="#b8c8e0", font=("Segoe UI", 10, "bold"))
+        self.pad_shapes = {}
+        specs = [("↑", (53, 46, 87, 78), k.BTN_UP), ("↓", (53, 112, 87, 144), k.BTN_DOWN),
+                 ("←", (19, 79, 53, 111), k.BTN_LEFT), ("→", (87, 79, 121, 111), k.BTN_RIGHT),
+                 ("B", (182, 93, 221, 132), k.BTN_B), ("A", (231, 65, 270, 104), k.BTN_A),
+                 ("SELECT", (122, 147, 185, 171), k.BTN_SELECT), ("START", (196, 147, 259, 171), k.BTN_START)]
+        for label, box, bit in specs:
+            shape = self.pad.create_oval(*box, fill="#354c6c", outline="") if label in ("A", "B") else self.pad.create_rectangle(*box, fill="#354c6c", outline="")
+            self.pad.create_text((box[0]+box[2])/2, (box[1]+box[3])/2, text=label, fill="white", font=("Segoe UI", 8 if len(label)>1 else 13, "bold"))
+            self.pad_shapes[bit] = (shape, box)
+        self.pad.bind("<ButtonPress-1>", self.mouse_press)
+        self.pad.bind("<ButtonRelease-1>", lambda _: self.release_mouse())
+        self.root.bind("<ButtonRelease-1>", lambda _: self.release_mouse(), add="+")
+        self.pad.bind("<KeyPress>", self.key_press); self.pad.bind("<KeyRelease>", self.key_release)
+        self.pad.bind("<FocusOut>", lambda _: self.release_all())
+        self.pad.bind("<FocusIn>", lambda _: self.update_pad())
+        ttk.Label(right, textvariable=self.pad_label, wraplength=285, foreground=self.BLUE, font=("Microsoft YaHei UI", 9)).pack(anchor="w", pady=8)
+        ttk.Checkbutton(right, text="启用键盘手柄（仅区域获得焦点时）", variable=self.pad_enabled, command=self.update_pad).pack(anchor="w")
+        ttk.Label(right, text="方向键：十字键    X / Z：A / B\nS / A：连发 A / B\nEnter：START    空格 / 右 Shift：SELECT\nEsc：打开菜单    F5：复位游戏\n离开手柄区域时自动松开全部按键", justify="left", foreground="#526278", font=("Microsoft YaHei UI", 9)).pack(anchor="w", pady=12)
+        controls = ttk.Frame(right); controls.pack(fill="x")
+        self._button(controls, "板上菜单", lambda: self.submit("menu")).pack(side="left", padx=(0, 6))
+        self._button(controls, "继续游戏", lambda: self.submit("resume")).pack(side="left")
+        self._button(right, "复位当前游戏", lambda: self.submit("reset")).pack(fill="x", pady=7)
+        ttk.Label(right, text="管理游戏时手柄暂停发送。\n导入保留原文件；默认不覆盖同名游戏。\n中文文件名可保存，板上字库显示为 ?。", foreground="#69778a", font=("Microsoft YaHei UI", 9)).pack(anchor="w", pady=10)
+        footer = ttk.Frame(outer); footer.pack(fill="x", pady=(10, 5))
+        self.progress = ttk.Progressbar(footer, mode="determinate", maximum=100); self.progress.pack(side="left", fill="x", expand=True)
+        ttk.Label(footer, textvariable=self.task, width=27, anchor="e").pack(side="right", padx=(12, 0))
+        self.log = tk.Text(outer, height=4, background="#e9eef5", foreground="#526278", relief="flat", font=("Consolas", 9), state="disabled")
+        self.log.pack(fill="x")
+        self._controls()
+
+    def _controls(self):
+        disabled = self.busy or self.pending or self.closing
+        for b in self.buttons:
+            b.configure(state="normal" if self.connected and not disabled else "disabled")
+        self.connect_button.configure(text="断开连接" if self.connected else "连接设备", state="disabled" if disabled else "normal")
+        for entry in (self.bind_entry, self.target_entry):
+            entry.configure(state="disabled" if self.connected or disabled else "normal")
+
+    def submit(self, action, data=None):
+        if self.busy or self.pending or self.closing:
+            return
+        if action != "connect" and not self.connected:
+            return
+        self.release_all()
+        self.pending = True
+        self._controls()
+        self.worker.tasks.put((action, data))
+
+    def connect(self):
+        if self.connected:
+            self.submit("disconnect")
+        else:
+            self.submit("connect", (self.bind_ip.get().strip(), self.target_ip.get().strip()))
+
+    def _populate(self):
+        selected = set(self.tree.selection())
+        self.tree.delete(*self.tree.get_children())
+        needle = self.filter.get().casefold()
+        for index, name, kind, size in self.games:
+            if needle not in name.casefold():
+                continue
+            formatted = f"{size / 1048576:.2f} MB" if size >= 1048576 else f"{size / 1024:.1f} KB"
+            self.tree.insert("", "end", iid=str(index), values=(name, kind, formatted))
+        self.tree.selection_set(*(i for i in selected if self.tree.exists(i)))
+
+    def start_game(self):
+        selected = self.tree.selection()
+        if len(selected) != 1:
+            if not self.busy:
+                messagebox.showinfo("启动游戏", "请选择一个游戏，或双击游戏名称。", parent=self.root)
+            return
+        self.submit("start", int(selected[0]))
+
+    def import_files(self):
+        paths = filedialog.askopenfilenames(parent=self.root, title="选择游戏文件", filetypes=[("游戏 ROM", "*.nes *.gb *.gbc"), ("所有文件", "*.*")])
+        if paths:
+            self._upload(list(paths))
+
+    def import_folder(self):
+        path = filedialog.askdirectory(parent=self.root, title="选择游戏文件夹（包含子目录）")
+        if path:
+            self._upload([path])
+
+    def _upload(self, paths):
+        if not self.native and self.games:
+            if not messagebox.askokcancel("切换到原始文件模式", "检测到旧版 K9NES.LIB。\n导入后菜单显示 /rom 中的游戏，旧库仍保留但不会与 /rom 合并显示。\n若要保留旧库游戏在菜单中，请一并导入其原始 ROM。", parent=self.root):
+                return
+        if self.replace.get() and not messagebox.askyesno("确认替换", "允许替换 /rom 中的同名游戏文件？其他游戏不会删除。", parent=self.root):
+            return
+        self.submit("upload", (paths, self.replace.get(), self.verify.get()))
+
+    def delete_games(self):
+        if not self.native:
+            messagebox.showinfo("删除游戏", "旧合并库不支持单文件删除，请先切换到 /rom 原始文件模式。", parent=self.root)
+            return
+        selected = {int(i) for i in self.tree.selection()}
+        names = [name for index, name, _, _ in self.games if index in selected]
+        if not names:
+            return
+        preview = "\n".join(names[:8]) + ("\n…" if len(names) > 8 else "")
+        if messagebox.askyesno("确认删除", f"从 SD 卡 /rom 永久删除 {len(names)} 个游戏？\n\n{preview}\n\n不会删除电脑上的源文件。", icon="warning", parent=self.root):
+            self.submit("delete", names)
+
+    def update_pad(self):
+        joy = self.mouse_joy
+        for key in self.held:
+            joy |= k.KEYMAP.get(key, 0)
+        active = (self.connected and not self.busy and not self.pending and not self.closing
+                  and self.pad_enabled.get() and self.root.focus_get() == self.pad)
+        self.worker.set_pad(joy if active else 0, active)
+        for bit, (shape, _) in self.pad_shapes.items():
+            self.pad.itemconfigure(shape, fill=self.BLUE if active and joy & bit else "#354c6c")
+        self.pad_label.set(f"键盘手柄已接管 · 按键 {joy:03X}" if active else "管理中暂停输入" if self.busy else "点击手柄区域，启用键盘输入")
+
+    def key_press(self, event):
+        if event.keysym in ("Escape", "F5"):
+            self.submit("menu" if event.keysym == "Escape" else "reset")
+        else:
+            self.held.add(event.keysym); self.update_pad()
+        return "break"
+
+    def key_release(self, event):
+        self.held.discard(event.keysym); self.update_pad()
+        return "break"
+
+    def mouse_press(self, event):
+        self.pad.focus_set()
+        self.mouse_joy = 0
+        for bit, (_, box) in self.pad_shapes.items():
+            if box[0] <= event.x <= box[2] and box[1] <= event.y <= box[3]:
+                self.mouse_joy |= bit
+        self.update_pad()
+
+    def release_mouse(self):
+        self.mouse_joy = 0; self.update_pad()
+
+    def release_all(self):
+        self.held.clear(); self.mouse_joy = 0; self.update_pad()
+
+    def append_log(self, text):
+        self.log.configure(state="normal")
+        self.log.insert("end", time.strftime("%H:%M:%S  ") + text + "\n")
+        if int(self.log.index("end-1c").split(".")[0]) > 300:
+            self.log.delete("1.0", "50.0")
+        self.log.see("end"); self.log.configure(state="disabled")
+
+    def _events(self):
+        for _ in range(300):
+            try:
+                event, value = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if event == "busy":
+                self.busy = True; self.pending = False; self.progress["value"] = 0
+                self.task.set({"upload": "正在导入游戏…", "delete": "正在删除…", "connect": "正在连接…", "start": "正在加载游戏…"}.get(value, "正在处理…"))
+                self.release_all(); self._controls()
+            elif event == "idle":
+                self.busy = False; self.pending = False; self.update_pad(); self._controls()
+            elif event == "connected":
+                self.connected = True; self.bind_ip.set(value[0]); self.append_log(f"已连接 {value[1]}，本机 {value[0]}")
+            elif event == "disconnected":
+                self.connected = False; self.games = []; self._populate(); self.info.set("已断开连接"); self._controls()
+            elif event == "library":
+                self.games, mode = value; self.native = mode.startswith("原始")
+                self.mode.set(f"{len(self.games)} 个游戏 · {mode}"); self._populate()
+            elif event == "status":
+                self.info.set(f"{'● 已连接' if self.connected else '未连接'}   ·   SD {'就绪' if value.sd_ready else '未就绪'}   ·   {value.game_count} 个游戏   ·   { {'menu':'菜单', 'game':'游戏运行中', 'loading':'加载中', 'boot':'启动中'}.get(k.STATE_NAMES.get(value.state), '?')}   ·   构建 {value.build_id:08X}")
+            elif event == "progress":
+                label, done, total = value
+                self.progress["value"] = done * 100 / max(total, 1)
+                self.task.set(f"{'写入' if label == 'write' else '校验'} {done}/{total}")
+            elif event == "log":
+                self.append_log(value)
+            elif event == "done":
+                self.progress["value"] = 100; self.task.set("完成")
+            elif event == "error":
+                self.task.set("操作失败，见提示"); self.append_log(value)
+                messagebox.showerror("K9+ 操作失败", value, parent=self.root)
+            elif event == "play":
+                self.root.after(60, self.pad.focus_set)
+        if self.closing and not self.worker.is_alive():
+            self.root.destroy(); return
+        self.root.after(40, self._events)
+
+    def close(self):
+        if self.closing:
+            return
+        if self.busy or self.pending:
+            messagebox.showinfo("请等待当前操作", "为保护 SD 卡数据，请等待当前读写操作完成后再退出。", parent=self.root)
+            return
+        self.closing = True; self.release_all(); self._controls(); self.worker.stop.set()
+
+
+def main():
+    root = tk.Tk()
+    K9App(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

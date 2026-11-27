@@ -16,7 +16,14 @@ module sd_card_model #(
         for (int i = 0; i < BYTES; i++) mem[i] = 8'h00;
         begin
             string img;
-            img = $test$plusargs("fat") ? "sd_fat_image.hex" : IMAGE;
+            img = $test$plusargs("native") ? "sd_native_image.hex" :
+                  $test$plusargs("fat") ? "sd_fat_image.hex" : IMAGE;
+            if ($test$plusargs("empty")) img = "sd_empty.hex";
+            if ($test$plusargs("missing")) img = "sd_missing.hex";
+            if ($test$plusargs("limit")) img = "sd_limit.hex";
+            if ($test$plusargs("super")) img = "sd_super.hex";
+            if ($test$plusargs("broken")) img = "sd_broken.hex";
+            if ($test$plusargs("oversize")) img = "sd_oversize.hex";
             if (img != "") $readmemh(img, mem);
         end
         miso = 1'b1;

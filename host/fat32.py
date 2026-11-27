@@ -1,10 +1,8 @@
-"""Minimal FAT32 support for placing K9NES.LIB on an SD card sector by sector.
+"""Sector-based FAT32 access for native ROM files and legacy K9NES.LIB.
 
-The FPGA finds the game library as the file K9NES.LIB in the root directory
-of the first FAT32 partition and reads it as one contiguous run of sectors,
-so this module only ever allocates a single contiguous cluster run.  It works
-through two callbacks (read one sector, write a list of sectors), which lets
-the same code operate on the board's card over Ethernet or on an image file.
+Native files support fragmented FAT chains, long UTF-16 names and directory
+growth. The legacy write_file() path retains contiguous K9NES.LIB support.
+Two callbacks (read sector, write sectors) work over Ethernet or an image.
 
 Write order keeps the volume consistent if interrupted: file data, FAT chain
 (all FAT copies), directory entry, then the old chain is released.
@@ -30,6 +28,35 @@ class DirSlot:
     lba: int
     offset: int
     entry: bytes
+
+
+@dataclass
+class FileEntry:
+    name: str
+    slot: DirSlot
+    lfn_slots: list[DirSlot]
+
+    @property
+    def cluster(self) -> int:
+        e = self.slot.entry
+        return ((struct.unpack_from("<H", e, 20)[0] << 16) |
+                struct.unpack_from("<H", e, 26)[0]) & 0x0FFFFFFF
+
+    @property
+    def size(self) -> int:
+        return struct.unpack_from("<I", self.slot.entry, 28)[0]
+
+    @property
+    def is_dir(self) -> bool:
+        return bool(self.slot.entry[11] & 0x10)
+
+
+def lfn_checksum(alias: bytes) -> int:
+    value = 0
+    for byte in alias:
+        value = (((value & 1) << 7) | (value >> 1)) + byte
+        value &= 255
+    return value
 
 
 def short_name(name: str) -> bytes:
@@ -78,18 +105,30 @@ class Fat32:
         bps, self.spc, self.reserved, self.nfats = struct.unpack_from("<HBHB", vbr, 11)
         if bps != SECTOR:
             raise FatError(f"unsupported sector size {bps}")
+        if self.spc not in (1, 2, 4, 8, 16, 32, 64, 128):
+            raise FatError(f"invalid sectors per cluster: {self.spc}")
         total16 = struct.unpack_from("<H", vbr, 19)[0]
         total32 = struct.unpack_from("<I", vbr, 32)[0]
         self.total = total32 or total16
         self.fat_size = struct.unpack_from("<I", vbr, 36)[0]
+        flags = struct.unpack_from("<H", vbr, 40)[0]
+        if flags & 0x80:
+            raise FatError("non-mirrored FAT32 volumes are not supported")
         self.root_cluster = struct.unpack_from("<I", vbr, 44)[0]
         self.fsinfo = struct.unpack_from("<H", vbr, 48)[0]
         self.fat_lba = self.part_lba + self.reserved
         self.data_lba = self.fat_lba + self.nfats * self.fat_size
         self.clusters = (self.total - self.reserved - self.nfats * self.fat_size) // self.spc
         self.cluster_bytes = self.spc * SECTOR
+        if (self.spc not in (1, 2, 4, 8, 16, 32, 64, 128) or
+                self.nfats not in (1, 2) or not self.reserved or not self.fat_size or
+                not 2 <= self.root_cluster <= self.clusters + 1 or
+                (self.clusters + 2) * 4 > self.fat_size * SECTOR):
+            raise FatError("invalid FAT32 geometry")
 
     def cluster_lba(self, cluster: int) -> int:
+        if not 2 <= cluster <= self.clusters + 1:
+            raise FatError(f"cluster out of range: {cluster:#x}")
         return self.data_lba + (cluster - 2) * self.spc
 
     # ------------------------------------------------------------------ FAT
@@ -121,13 +160,236 @@ class Fat32:
 
     def chain(self, first: int) -> list[int]:
         out = []
+        seen = set()
         cluster = first
-        while 2 <= cluster < 0x0FFFFFF8:
+        while cluster < 0x0FFFFFF8:
+            if not 2 <= cluster <= self.clusters + 1 or cluster in seen:
+                raise FatError("invalid or cyclic FAT chain")
+            seen.add(cluster)
             out.append(cluster)
-            if len(out) > self.clusters:
-                raise FatError("FAT chain loop")
             cluster = self.get(cluster)
         return out
+
+    def directory_slots(self, first: int) -> list[DirSlot]:
+        out = []
+        for cluster in self.chain(first):
+            base = self.cluster_lba(cluster)
+            for s in range(self.spc):
+                data = self._read(base + s)
+                out.extend(DirSlot(base + s, i * 32, data[i * 32:(i + 1) * 32])
+                           for i in range(16))
+        return out
+
+    def entries(self, first: int | None = None) -> list[FileEntry]:
+        out, pending = [], []
+        for slot in self.directory_slots(first or self.root_cluster):
+            e = slot.entry
+            if e[0] == 0:
+                break
+            if e[0] == 0xE5:
+                pending = []
+                continue
+            if e[11] == 0x0F:
+                if e[0] & 0x40:
+                    pending = []
+                pending.append(slot)
+                continue
+            if e[11] & 8:
+                pending = []
+                continue
+            base = e[:8].decode("ascii", "replace").rstrip()
+            ext = e[8:11].decode("ascii", "replace").rstrip()
+            name = base + ("." + ext if ext else "")
+            valid = (bool(pending) and pending[0].entry[0] == (0x40 | len(pending)) and
+                     all(p.entry[0] == (len(pending) - i | (0x40 if i == 0 else 0))
+                         and p.entry[13] == lfn_checksum(e[:11]) and p.entry[12] == 0
+                         and p.entry[26:28] == b"\0\0" for i, p in enumerate(pending)))
+            if valid:
+                raw = b"".join(p.entry[1:11] + p.entry[14:26] + p.entry[28:32]
+                               for p in reversed(pending))
+                units = [raw[i:i + 2] for i in range(0, len(raw), 2)]
+                end = next((i for i, u in enumerate(units) if u in (b"\0\0", b"\xff\xff")), len(units))
+                name = b"".join(units[:end]).decode("utf-16le", "replace")
+            out.append(FileEntry(name, slot, pending if valid else []))
+            pending = []
+        return out
+
+    def lookup(self, name: str, first: int | None = None) -> FileEntry | None:
+        return next((e for e in self.entries(first) if e.name.casefold() == name.casefold()), None)
+
+    def read_entry(self, entry: FileEntry) -> bytes:
+        if entry.is_dir:
+            raise FatError(f"{entry.name}: is a directory")
+        chain = self.chain(entry.cluster) if entry.cluster else []
+        if len(chain) * self.cluster_bytes < entry.size:
+            raise FatError(f"{entry.name}: truncated FAT chain")
+        return b"".join(self._read(self.cluster_lba(c) + s)
+                        for c in chain for s in range(self.spc))[:entry.size]
+
+    def _allocate(self, count: int) -> list[int]:
+        # Fragmentation is normal on cards populated with an ordinary file copy.
+        result = []
+        for c in range(2, self.clusters + 2):
+            if self.get(c) == FREE:
+                result.append(c)
+                if len(result) == count:
+                    return result
+        raise FatError(f"not enough free space for {count} clusters")
+
+    def _link(self, chain: list[int]) -> None:
+        for i, c in enumerate(chain):
+            self.put(c, chain[i + 1] if i + 1 < len(chain) else EOC)
+        self.flush_fat()
+
+    def _fsinfo_unknown(self) -> None:
+        # Both the primary and standard backup FSInfo are hints, never allocation authority.
+        vbr = self._read(self.part_lba)
+        backup = struct.unpack_from("<H", vbr, 50)[0]
+        locations = {self.fsinfo}
+        if backup not in (0, 0xFFFF):
+            locations.add(backup + self.fsinfo)
+        for offset in locations:
+            if not 0 < offset < self.reserved:
+                continue
+            info = bytearray(self._read(self.part_lba + offset))
+            if info[:4] == b"RRaA" and info[484:488] == b"rrAa":
+                info[488:496] = b"\xff" * 8
+                self._write([(self.part_lba + offset, bytes(info))])
+
+    def _slots(self, first: int, count: int) -> list[DirSlot]:
+        slots = self.directory_slots(first)
+        run, ended = [], False
+        for index, slot in enumerate(slots):
+            ended |= slot.entry[0] == 0
+            if ended or slot.entry[0] == 0xE5:
+                run.append(slot)
+                if len(run) == count:
+                    # Advancing past a 0x00 end marker must not resurrect stale
+                    # entries in previously unused directory bytes.
+                    if ended and index + 1 < len(slots):
+                        following = slots[index + 1]
+                        self._write_entry(following, bytes(32))
+                    return run
+            else:
+                run = []
+        old = self.chain(first)
+        more = self._allocate(max(1, -(-(count - len(run)) // (self.spc * 16))))
+        self._write([(self.cluster_lba(c) + s, bytes(SECTOR)) for c in more for s in range(self.spc)])
+        self._link(more)
+        self.put(old[-1], more[0])
+        self.flush_fat()
+        self._fsinfo_unknown()
+        for c in more:
+            for s in range(self.spc):
+                run.extend(DirSlot(self.cluster_lba(c) + s, i * 32, bytes(32)) for i in range(16))
+        return run[:count]
+
+    def mkdir(self, name: str = "rom") -> int:
+        existing = self.lookup(name)
+        if existing:
+            if not existing.is_dir:
+                raise FatError(f"{name}: not a directory")
+            return existing.cluster
+        alias = short_name(name)
+        slot = self._slots(self.root_cluster, 1)[0]
+        cluster = self._allocate(1)[0]
+        data = bytearray(self.cluster_bytes)
+        for offset, label, target in ((0, b".          ", cluster), (32, b"..         ", 0)):
+            data[offset:offset + 11] = label
+            data[offset + 11] = 0x10
+            struct.pack_into("<H", data, offset + 20, target >> 16)
+            struct.pack_into("<H", data, offset + 26, target & 0xFFFF)
+        self._write([(self.cluster_lba(cluster) + s, bytes(data[s * SECTOR:(s + 1) * SECTOR]))
+                     for s in range(self.spc)])
+        self._link([cluster])
+        e = bytearray(32)
+        e[:11], e[11] = alias, 0x10
+        struct.pack_into("<H", e, 20, cluster >> 16)
+        struct.pack_into("<H", e, 26, cluster & 0xFFFF)
+        self._write_entry(slot, bytes(e))
+        self._fsinfo_unknown()
+        return cluster
+
+    def remove(self, name: str, first: int) -> None:
+        entry = self.lookup(name, first)
+        if entry is None:
+            raise FatError(f"{name}: not found")
+        if entry.is_dir:
+            raise FatError(f"{name}: refusing to delete a directory")
+        if entry.slot.entry[11] & 1:
+            raise FatError(f"{name}: read-only file")
+        chain = self.chain(entry.cluster) if entry.cluster else []
+        # Unpublish before freeing; interrupted deletion cannot leave a dangling file.
+        for slot in [entry.slot] + entry.lfn_slots:
+            self._write_entry(slot, b"\xe5" + slot.entry[1:])
+        for c in chain:
+            self.put(c, FREE)
+        self.flush_fat()
+        self._fsinfo_unknown()
+
+    def write_native(self, name: str, data: bytes, first: int, *, replace: bool = False,
+                     write_data=None) -> FileEntry:
+        if (not name or name in (".", "..") or name[-1] in " ." or
+                any(ord(c) < 32 or c in '"*/:<>?\\|' for c in name)):
+            raise FatError(f"{name!r}: invalid FAT filename")
+        raw = name.encode("utf-16le")
+        if len(raw) > 510:
+            raise FatError("filename exceeds 255 UTF-16 units")
+        entries = self.entries(first)
+        old = self.lookup(name, first)
+        if old and (not replace or old.is_dir or old.slot.entry[11] & 1):
+            raise FatError(f"{name}: already exists, is read-only, or is a directory (use --replace for a file)")
+        old_chain = self.chain(old.cluster) if old and old.cluster else []
+        aliases = {e.slot.entry[:11] for e in entries}
+        stem, _, ext = name.rpartition(".")
+        if not stem:
+            stem, ext = name, ""
+        clean = lambda s: "".join(c for c in s.upper() if c.isascii() and (c.isalnum() or c in "_-$!#%&'()@^`{}~"))
+        base, suffix = clean(stem) or "ROM", clean(ext)[:3]
+        alias = None
+        for n in range(1, 1000000):
+            tail = "~" + str(n)
+            candidate = (base[:8 - len(tail)] + tail).ljust(8).encode() + suffix.ljust(3).encode()
+            if candidate not in aliases:
+                alias = candidate
+                break
+        if alias is None:
+            raise FatError("no free short filename alias")
+        units = [raw[i:i + 2] for i in range(0, len(raw), 2)]
+        nlfn = -(-len(units) // 13)
+        units += [b"\0\0"] + [b"\xff\xff"] * 13
+        slots = self._slots(first, nlfn + 1)
+        chain = self._allocate(max(1, -(-len(data) // self.cluster_bytes)))
+        padded = data + bytes(len(chain) * self.cluster_bytes - len(data))
+        blocks = [(self.cluster_lba(c) + s, padded[(i * self.spc + s) * SECTOR:(i * self.spc + s + 1) * SECTOR])
+                  for i, c in enumerate(chain) for s in range(self.spc)]
+        (write_data or self._write)(blocks)
+        self._link(chain)
+        checksum = lfn_checksum(alias)
+        for i, slot in enumerate(slots[:-1]):
+            ordinal = nlfn - i
+            e = bytearray(32)
+            e[0], e[11], e[13] = ordinal | (0x40 if i == 0 else 0), 0x0F, checksum
+            chunk = b"".join(units[(ordinal - 1) * 13:ordinal * 13])
+            e[1:11], e[14:26], e[28:32] = chunk[:10], chunk[10:22], chunk[22:26]
+            self._write_entry(slot, bytes(e))
+        e = bytearray(32)
+        e[:11], e[11] = alias, 0x20
+        tod, date = fat_time()
+        struct.pack_into("<HH", e, 22, tod, date)
+        struct.pack_into("<H", e, 20, chain[0] >> 16)
+        struct.pack_into("<H", e, 26, chain[0] & 0xFFFF)
+        struct.pack_into("<I", e, 28, len(data))
+        # Publish new data before deleting the previous version.
+        self._write_entry(slots[-1], bytes(e))
+        if old:
+            for slot in [old.slot] + old.lfn_slots:
+                self._write_entry(slot, b"\xe5" + slot.entry[1:])
+            for c in old_chain:
+                self.put(c, FREE)
+            self.flush_fat()
+        self._fsinfo_unknown()
+        return FileEntry(name, DirSlot(slots[-1].lba, slots[-1].offset, bytes(e)), slots[:-1])
 
     def find_free_run(self, count: int, hint: int = 2) -> int:
         """First cluster of a run of `count` free clusters."""
@@ -150,14 +412,8 @@ class Fat32:
 
     # ------------------------------------------------------------------ directory
     def root_slots(self) -> list[DirSlot]:
-        """Directory entries of the first root-directory cluster (what the FPGA scans)."""
-        out = []
-        base = self.cluster_lba(self.root_cluster)
-        for s in range(self.spc):
-            data = self._read(base + s)
-            for i in range(16):
-                out.append(DirSlot(base + s, i * 32, data[i * 32:(i + 1) * 32]))
-        return out
+        """All root-directory clusters, including ordinary Windows extensions."""
+        return self.directory_slots(self.root_cluster)
 
     def find(self, name: str) -> DirSlot | None:
         want = short_name(name)
@@ -172,7 +428,7 @@ class Fat32:
         for slot in self.root_slots():
             if slot.entry[0] in (0x00, 0xE5):
                 return slot
-        raise FatError("no free entry in the first root directory cluster")
+        return self._slots(self.root_cluster, 1)[0]
 
     def _write_entry(self, slot: DirSlot, entry: bytes) -> None:
         sector = bytearray(self._read(slot.lba))

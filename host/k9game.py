@@ -5,7 +5,8 @@ Examples
   python host/k9game.py status
   python host/k9game.py load "Super Mario Bros.nes"      # upload & run, no SD needed
   python host/k9game.py pad                               # keyboard controller window
-  python host/k9game.py sd-write roms/                    # build library, write SD card
+  python host/k9game.py sd-write roms/                    # copy original files into /rom
+  python host/k9game.py sd-delete "Game.nes"              # remove one /rom file
   python host/k9game.py screenshot shot.png
   python host/k9game.py phase-scan                        # calibrate SDRAM clock phase
 
@@ -366,7 +367,7 @@ class K9Game:
 # ----------------------------------------------------------------------
 def read_nes(path: pathlib.Path) -> bytes:
     data = path.read_bytes()
-    if data[:4] != b"NES\x1a":
+    if len(data) < 16 or data[:4] != b"NES\x1a":
         raise K9Error(f"{path.name}: not an iNES file")
     header = bytearray(data[:16])
     body = data[16:]
@@ -444,7 +445,7 @@ def collect_roms(items: list[str]) -> list[pathlib.Path]:
     for item in items:
         path = pathlib.Path(item)
         if path.is_dir():
-            roms.extend(sorted(p for p in path.rglob("*") if p.suffix.lower() in (".nes", ".gb", ".gbc")))
+            roms.extend(sorted(p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in (".nes", ".gb", ".gbc")))
         elif path.exists():
             roms.append(path)
         else:
@@ -612,6 +613,8 @@ def cmd_sd_image(k9: K9Game | None, args) -> None:
 
 
 def cmd_sd_write(k9: K9Game, args) -> None:
+    if not args.raw and not args.legacy:
+        return cmd_sd_add(k9, args)
     roms = collect_roms(args.roms)
     image, skipped = build_library(roms, args.label)
     for message in skipped:
@@ -654,6 +657,109 @@ def cmd_sd_write(k9: K9Game, args) -> None:
     print(f"board reports {status.game_count} games (library {'valid' if status.lib_valid else 'INVALID'})")
 
 
+def native_volume(k9: K9Game, create: bool = False):
+    import fat32
+    status = k9.status()
+    if not status.sd_ready and not k9.sd_init().sd_ready:
+        raise K9Error("SD card is not ready")
+    try:
+        vol = fat32.Fat32(k9.sd_read, k9.sd_write_blocks)
+        if create:
+            directory = vol.mkdir("rom")
+        else:
+            entry = vol.lookup("rom")
+            if entry is None or not entry.is_dir:
+                raise K9Error("no /rom directory on the FAT32 card")
+            directory = entry.cluster
+        return vol, directory
+    except fat32.FatError as exc:
+        raise K9Error(str(exc)) from exc
+
+
+def cmd_sd_add(k9: K9Game, args) -> None:
+    import fat32
+    paths = collect_roms(args.roms)
+    if not paths:
+        raise K9Error("no .nes/.gb/.gbc files found")
+    # Validate the complete batch before the first card write. Never silently
+    # flatten two different source paths to the same destination filename.
+    names = set()
+    for path in paths:
+        if path.name.casefold() in names:
+            raise K9Error(f"duplicate destination filename: {path.name}")
+        names.add(path.name.casefold())
+        if path.suffix.lower() not in (".nes", ".gb", ".gbc"):
+            raise K9Error(f"{path.name}: unsupported file extension")
+        read_rom(path)
+        if path.suffix.lower() in (".gb", ".gbc") and path.stat().st_size > 4 * 1024 * 1024:
+            raise K9Error(f"{path.name}: board supports at most 4 MB GB/GBC ROMs")
+    # Finish any outstanding card load, then keep the user in the menu.
+    k9.send(CMD_MENU, 1)
+    k9.lib_reload()
+    vol, directory = native_volume(k9, create=True)
+    try:
+        for path in paths:
+            old = vol.lookup(path.name, directory)
+            if old and not args.replace:
+                raise K9Error(f"{path.name}: already exists; use --replace to overwrite")
+        for path in paths:
+            data = path.read_bytes()  # Preserve the original ROM, including a trainer.
+            print(f"/rom/{path.name}: {len(data)} bytes")
+            entry = vol.write_native(path.name, data, directory, replace=args.replace,
+                                     write_data=lambda blocks: k9.sd_write_blocks(blocks, progress=progress_bar("write")))
+            if args.verify:
+                show = progress_bar("verify")
+                remaining, offset = len(data), 0
+                for cluster in vol.chain(entry.cluster):
+                    for sector in range(vol.spc):
+                        if remaining == 0:
+                            break
+                        n = min(512, remaining)
+                        if k9.sd_read(vol.cluster_lba(cluster) + sector)[:n] != data[offset:offset + n]:
+                            raise K9Error(f"verification failed: {path.name}, offset {offset}")
+                        remaining -= n; offset += n
+                        show(offset, len(data))
+                if remaining:
+                    raise K9Error(f"verification failed: truncated chain for {path.name}")
+        # The FPGA can create this on first cross-core launch too; provisioning
+        # here avoids a FAT allocation during the first transition.
+        if vol.lookup("K9BOOT.REQ") is None:
+            vol.write_file("K9BOOT.REQ", bytes(512))
+    except fat32.FatError as exc:
+        raise K9Error(str(exc)) from exc
+    finally:
+        status = k9.lib_reload()
+    print(f"Copied {len(paths)} original files; board reports {status.game_count} games.")
+
+
+def cmd_sd_delete(k9: K9Game, args) -> None:
+    import fat32
+    k9.send(CMD_MENU, 1)
+    k9.lib_reload()
+    vol, directory = native_volume(k9)
+    try:
+        names = list(dict.fromkeys(args.names))
+        for name in names:
+            if pathlib.PureWindowsPath(name).name != name or pathlib.PurePosixPath(name).name != name:
+                raise K9Error("provide a filename in /rom, not a path")
+            if pathlib.Path(name).suffix.lower() not in (".nes", ".gb", ".gbc"):
+                raise K9Error("only .nes/.gb/.gbc files may be deleted")
+            entry = vol.lookup(name, directory)
+            if entry is None:
+                raise K9Error(f"{name}: not found")
+            if entry.is_dir or entry.slot.entry[11] & 1:
+                raise K9Error(f"{name}: cannot delete a directory or read-only file")
+            if entry.cluster:
+                vol.chain(entry.cluster)
+        for name in names:
+            vol.remove(name, directory)
+            print(f"Deleted /rom/{name}")
+    except fat32.FatError as exc:
+        raise K9Error(str(exc)) from exc
+    finally:
+        k9.lib_reload()
+
+
 def cmd_sd_read(k9: K9Game, args) -> None:
     data = k9.sd_read(args.lba)
     for offset in range(0, 512, 16):
@@ -664,6 +770,15 @@ def cmd_sd_read(k9: K9Game, args) -> None:
 
 def cmd_list(k9: K9Game, args) -> None:
     _, body = k9.request(CMD_PING)
+    if body[44] & 2:
+        vol, directory = native_volume(k9)
+        entries = [e for e in vol.entries(directory) if not e.is_dir and
+                   not e.slot.entry[11] & 0x06 and pathlib.Path(e.name).suffix.lower() in (".nes", ".gb", ".gbc") and e.size >= 16]
+        for index, entry in enumerate(entries[:512]):
+            print(f"{index:5d}  {entry.name:<48}  {entry.size:8d} B  cluster {entry.cluster}")
+        if len(entries) > 512:
+            print("warning: only the first 512 files appear in the FPGA menu")
+        return
     base = struct.unpack_from("<I", body, 40)[0]
     header = k9.sd_read(base)
     if header[:8] != LIB_MAGIC:
@@ -842,13 +957,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--pad", action="store_true", help="open the keyboard controller afterwards")
     p.set_defaults(func=cmd_load)
     sub.add_parser("pad", help="keyboard controller window").set_defaults(func=cmd_pad)
-    p = sub.add_parser("sd-write", help="build a game library from .nes files and write it to the SD card")
-    p.add_argument("roms", nargs="+", help=".nes files or directories")
+    def gui(_board, _args):
+        import k9gui
+        k9gui.main()
+    sub.add_parser("gui", help="open the integrated desktop ROM manager and keyboard pad").set_defaults(func=gui, offline=True)
+    p = sub.add_parser("sd-write", aliases=["sd-add"], help="copy original .nes/.gb/.gbc files into /rom (keeps other games)")
+    p.add_argument("roms", nargs="+", help="ROM files or directories (recursive, flattened into /rom)")
+    p.add_argument("--replace", action="store_true", help="replace same-name files; default refuses overwriting")
+    p.add_argument("--legacy", action="store_true", help="write the old K9NES.LIB instead of original files")
     p.add_argument("--label", default="K9+ NES")
     p.add_argument("--verify", action="store_true")
     p.add_argument("--raw", action="store_true", help="write to LBA 0, dedicating the whole card")
     p.add_argument("--force", action="store_true", help="with --raw: overwrite an existing filesystem")
     p.set_defaults(func=cmd_sd_write)
+    p = sub.add_parser("sd-delete", aliases=["sd-rm"], help="delete explicitly named ROM files from /rom")
+    p.add_argument("names", nargs="+", help="exact filenames including extension (no wildcards)")
+    p.set_defaults(func=cmd_sd_delete)
     p = sub.add_parser("sd-image", help="build a raw library image file (for dd / Win32DiskImager)")
     p.add_argument("roms", nargs="+")
     p.add_argument("-o", "--output", default="k9nes_library.img")
@@ -906,7 +1030,7 @@ def main(argv: list[str] | None = None) -> int:
     k9 = K9Game(args.bind, args.ip)
     try:
         args.func(k9, args)
-    except K9Error as exc:
+    except (K9Error, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:

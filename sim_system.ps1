@@ -9,6 +9,8 @@ python (Join-Path $root "scripts\gen_assets.py")
 python (Join-Path $root "tests\gen_test_image.py")
 python (Join-Path $root "tests\test_fat32.py")
 if ($LASTEXITCODE -ne 0) { throw "FAT32 test failed" }
+python (Join-Path $root "tests\test_native.py")
+if ($LASTEXITCODE -ne 0) { throw "Native FAT32 test failed" }
 Copy-Item (Join-Path $root "rtl\menu_text.mem") $out
 $nt = Join-Path $root "third_party\nestang\src"
 $files = @(
@@ -28,6 +30,18 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "xsim failed" }
     & (Join-Path $VivadoBin "xsim.bat") tb_system_sim -runall --testplusarg fat
     if ($LASTEXITCODE -ne 0) { throw "xsim failed" }
+    & (Join-Path $VivadoBin "xsim.bat") tb_system_sim -runall --testplusarg native
+    if ($LASTEXITCODE -ne 0) { throw "xsim failed" }
+    $cases = @(
+        @('empty'), @('missing'), @('limit'), @('native', 'super'),
+        @('native', 'broken', 'badrom'), @('native', 'oversize', 'badrom')
+    )
+    foreach ($case in $cases) {
+        $opts = @()
+        foreach ($flag in $case) { $opts += @('--testplusarg', $flag) }
+        & (Join-Path $VivadoBin "xsim.bat") tb_system_sim -runall @opts
+        if ($LASTEXITCODE -ne 0) { throw "xsim failed: $($case -join ',')" }
+    }
 } finally {
     Pop-Location
 }

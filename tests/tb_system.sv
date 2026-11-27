@@ -248,6 +248,65 @@ module tb_system;
 
     bytes_t r, payload;
     logic [7:0] netrom [0:24591];
+    task automatic native_tests();
+        int first, cluster, sector, offset, expected, fatbase, boot;
+        check(dut.native_mode && dut.lib_valid && dut.game_count == 29, "native /rom finds 29 visible ROMs through extended directories");
+        check(text_row(3).substr(6, 17) == "Page game 00", {"native LFN name: ", text_row(3)});
+        if ($test$plusargs("badrom")) begin
+            send(8'h31, 26); wait(dut.state != dut.ST_IDLE);
+            wait(dut.state == dut.ST_IDLE && !loading); #200_000;
+            check(dut.load_error && menu_on && !nes_run, "bad/truncated FAT chain or oversized ROM is safely rejected");
+            if (errors == 0) $display("TB_BADROM_PASS");
+            else $fatal(1, "native bad-ROM test failed");
+            $finish;
+        end
+        press(12'h080);
+        check(dut.page_base == 22 && dut.cursor == 22, "native menu next page");
+        check(text_row(7).substr(6, 23) == "Gamma Test Trainer", {"trainer LFN on page 2: ", text_row(7)});
+        send(8'h31, 26);
+        wait (dut.state != dut.ST_IDLE);
+        wait (dut.state == dut.ST_IDLE && !loading);
+        #200_000;
+        check(nes_run && !menu_on && !dut.load_error && dut.cur_game == 26, "fragmented original NES with trainer loads");
+        first = {dut.native_index[26*64+51], dut.native_index[26*64+50], dut.native_index[26*64+49], dut.native_index[26*64+48]};
+        cluster = first; sector = 0; offset = 528;
+        fatbase = dut.native_fat_lba * 512;
+        for (int i = 0; i < 24576; i++) begin
+            int address, value;
+            if (offset == 512) begin
+                offset = 0; sector++;
+                if (sector == dut.fat_spc) begin sector = 0; cluster = u32(fatbase + cluster*4) & 32'h0fffffff; end
+            end
+            // Skip the file's 16-byte header and 512-byte trainer.
+            if (i == 0) begin cluster = u32(fatbase + first*4) & 32'h0fffffff; offset = 16; end
+            address = (dut.fat_data_lba + ((cluster - 2) << dut.fat_shift) + sector)*512 + offset;
+            value = i < 16384 ? nesmem[i] : nesmem[32'h200000 + i - 16384];
+            if (value !== card.mem[address]) begin check(0, $sformatf("native ROM byte %0d", i)); break; end
+            offset++;
+        end
+        send(8'h13); wait_reply(8'h13, r);
+        check(dut.native_mode && dut.game_count == 29, "native reload keeps all entries");
+        check(dut.boot_lba == 0, "ordinary copied card needs no pre-generated request file");
+        send(8'h31, 27);
+        wait (iprog_go);
+        boot = dut.boot_lba * 512;
+        check(iprog_addr == 24'h400000 && boot != 0, "native GB selection allocates request and switches core");
+        check(u32(boot) == 32'h4f42394b && u32(boot + 8) == 27, "native request preserves selected index");
+        check((u32(fatbase + dut.native_alloc_cl*4) & 32'h0fffffff) == 32'h0fffffff, "request cluster allocated in FAT1");
+        check((u32(fatbase + dut.fat_size*512 + dut.native_alloc_cl*4) & 32'h0fffffff) == 32'h0fffffff, "request cluster allocated in FAT2");
+        check(card.mem[dut.native_free_lba*512 + dut.native_free_offset] == "K", "request published in root directory");
+        // Simulate reconfiguration of the controller; this bench is NES, so
+        // consume a NES request to verify automatic reload and request clearing.
+        card.mem[boot + 6] = 1; card.mem[boot + 8] = 26;
+        rst = 1; repeat (20) @(posedge clk); rst = 0;
+        wait (dut.state == dut.ST_IDLE && !loading); #200_000;
+        check(nes_run && !menu_on && dut.cur_game == 26 && !dut.load_error, "native boot request auto-loads after controller reset");
+        check(u32(boot) == 0, "native boot request consumed once");
+        $display("tb_native: %0d errors", errors);
+        if (errors == 0) $display("TB_NATIVE_PASS");
+        else $fatal(1, "native test failed");
+        $finish;
+    endtask
     initial begin
         $readmemh("net.hex", netrom);
         repeat (20) @(posedge clk);
@@ -258,6 +317,15 @@ module tb_system;
         #100_000;
         $display("menu after boot:");
         dump_screen();
+        if ($test$plusargs("empty") || $test$plusargs("missing") || $test$plusargs("limit")) begin
+            if ($test$plusargs("empty")) check(dut.native_mode && dut.lib_valid && dut.game_count == 0, "empty /rom is valid");
+            if ($test$plusargs("missing")) check(!dut.lib_valid && dut.game_count == 0, "missing /rom reports no library");
+            if ($test$plusargs("limit")) check(dut.native_mode && dut.lib_valid && dut.game_count == 512, "native menu clamps at 512 ROMs");
+            if (errors == 0) $display("TB_DIRECTORY_EDGE_PASS");
+            else $fatal(1, "directory edge test failed");
+            $finish;
+        end
+        if ($test$plusargs("native")) native_tests();
         check(sd_ready && sd_sdhc, "SD card initialised as SDHC");
         if ($test$plusargs("fat"))
             check(dut.lib_in_file && dut.lib_base != 0,
@@ -423,12 +491,13 @@ module tb_system;
 
         $display("tb_system: %0d errors", errors);
         if (errors == 0) $display("TB_SYSTEM_PASS");
+        else $fatal(1, "system test failed");
         $finish;
     end
 
     initial begin
         repeat (30) #100_000_000;
         $display("FAIL: global timeout");
-        $finish;
+        $fatal(1, "global timeout");
     end
 endmodule

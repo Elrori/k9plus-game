@@ -192,12 +192,19 @@ module k9_system #(
     // ------------------------------------------------------------------
     // State
     // ------------------------------------------------------------------
-    typedef enum logic [6:0] {
+    typedef enum logic [7:0] {
         ST_BOOT, ST_BOOT_TITLE, ST_SDINIT, ST_SDINIT_WAIT, ST_LIB, ST_LIB_HDR, ST_LIB_FOUND,
         ST_FAT_START, ST_FAT_SIG, ST_FAT_SUPER, ST_FAT_PART, ST_FAT_PTYPE, ST_FAT_PSTART,
         ST_FAT_VBR, ST_FAT_V1, ST_FAT_V2, ST_FAT_V3, ST_FAT_SHIFT, ST_FAT_DIRREAD,
         ST_FAT_DIRSCAN, ST_FAT_E0, ST_FAT_E1, ST_FAT_E2, ST_FAT_E3, ST_FAT_E4,
         SF_START, SF_WAIT,
+        N_MOUNT, N_GEOM, N_TOTAL, N_FLAGS, N_BEGIN, N_READ, N_ENTRY, N_BYTE, N_PARSE,
+        N_NEXT, N_CHAIN, N_CHAIN_DONE, N_END, N_INDEX, N_STORE,
+        N_FAT, N_FAT_DONE, N_FAT_VALUE, N_ROM_NEXT, N_HEADER, N_HEADER_CHECK,
+        N_VALIDATE, N_INDEX_READ, N_INDEX_WAIT, N_INDEX_WRITE,
+        N_BOOT_ALLOC, N_BOOT_SCAN, N_BOOT_TEST, N_BOOT_DATA, N_BOOT_FAT,
+        N_BOOT_FAT_EDIT, N_BOOT_FAT_WRITE, N_BOOT_DIR, N_BOOT_DIR_EDIT, N_BOOT_READY,
+        SW_COPY, SW_COPY_WAIT, SW_COPY_WRITE,
         ST_FL_GO, ST_FL_WAIT, ST_FL_DONE, ST_REBOOT, ST_ICAP_LOAD,
         ST_BOOTREQ, ST_BOOTREQ_CHK, ST_BOOTREQ_IDX, ST_BOOTREQ_GO,
         ST_XCORE, ST_XCORE_SCAN, ST_XCORE_REQ, ST_XCORE_BOOT,
@@ -277,6 +284,54 @@ module k9_system #(
     logic [7:0]  dir_sec;
     logic [4:0]  dir_ent;
     logic [15:0] file_cl_hi;
+    // Native /rom index: the same 64-byte records as the legacy menu, but
+    // offset 48 holds a FAT cluster instead of a contiguous library LBA.
+    localparam int NATIVE_MAX = 512;
+    (* ram_style = "block" *) logic [7:0] native_index [0:NATIVE_MAX*64-1];
+    logic ni_we;
+    logic [14:0] ni_wa, ni_ra;
+    logic [7:0] ni_wd, ni_rd;
+    always_ff @(posedge clk) begin
+        if (ni_we) native_index[ni_wa] <= ni_wd;
+        ni_rd <= native_index[ni_ra];
+    end
+    logic native_mode, native_root;
+    logic [31:0] native_rom_cl, native_legacy_cl, native_boot_cl;
+    logic [31:0] native_dir_cl, native_dir_lba, native_hops, native_last_cl;
+    logic [31:0] native_total, native_fat_lba, native_fat_cl, native_next_cl;
+    logic [31:0] native_file_cl;
+    logic [7:0] native_file_sec;
+    logic [7:0] native_entry [0:31];
+    logic [5:0] native_byte;
+    logic [7:0] native_name [0:47];
+    logic [4:0] native_lfn_next;
+    logic [7:0] native_lfn_sum;
+    logic native_lfn_valid;
+    logic [31:0] native_entry_cl, native_entry_size;
+    logic [7:0] native_kind;
+    logic [31:0] native_free_lba, native_alloc_cl;
+    logic [8:0] native_free_offset;
+    logic native_have_slot;
+    logic [1:0] native_fat_copy;
+    logic [8:0] native_copy_i;
+    logic [14:0] native_index_base;
+    logic native_trainer;
+    state_t native_fat_ret;
+    wire [31:0] source_pos = rom_size - load_left;
+
+    function automatic [31:0] native_lba(input [31:0] cluster);
+        return fat_data_lba + ((cluster - 32'd2) << fat_shift);
+    endfunction
+    function automatic [7:0] upper(input [7:0] c);
+        return c >= "a" && c <= "z" ? c - 8'd32 : c;
+    endfunction
+    function automatic [7:0] native_checksum();
+        logic [7:0] value;
+        value = 0;
+        for (int i = 0; i < 11; i++)
+            value = {value[0], value[7:1]} + native_entry[i];
+        return value;
+    endfunction
     // 4-byte little-endian fetch from the sector buffer
     logic [8:0]  f_addr;
     logic [31:0] f_val;
@@ -395,7 +450,7 @@ module k9_system #(
             39: status_byte = {4'd0, keys};
             40: status_byte = lib_base[7:0];    41: status_byte = lib_base[15:8];
             42: status_byte = lib_base[23:16];  43: status_byte = lib_base[31:24];
-            44: status_byte = {7'd0, lib_in_file};
+            44: status_byte = {6'd0, native_mode, lib_in_file};
             45: status_byte = {4'd0, settings_on, scanlines, aspect};
             default: status_byte = 8'h00;
         endcase
@@ -421,6 +476,7 @@ module k9_system #(
         text_we <= 0;
         load_strobe <= 0;
         ps_en <= 0;
+        ni_we <= 0;
 
         if (rst) begin
             state <= ST_BOOT;
@@ -457,6 +513,8 @@ module k9_system #(
             icap_n <= 0;
             check_boot <= 0;
             boot_lba <= 0;
+            native_mode <= 0;
+            native_trainer <= 0;
             rx_settings_reply <= 0;
             aspect <= 0;
             scanlines <= 0;
@@ -544,8 +602,10 @@ module k9_system #(
             if (sd_rd_valid) begin
                 if (sr_to_loader) begin
                     if (load_left != 0) begin
-                        load_data <= sd_rd_data;
-                        load_strobe <= 1;
+                        load_data <= native_mode && CORE_TYPE == 1 && source_pos == 6
+                                     ? sd_rd_data & 8'hfb : sd_rd_data;
+                        load_strobe <= !(native_mode && CORE_TYPE == 1 && native_trainer &&
+                                         source_pos >= 16 && source_pos < 528);
                         load_left <= load_left - 1'b1;
                     end
                 end else begin
@@ -603,6 +663,9 @@ module k9_system #(
                     game_count <= 0;
                     lib_base <= 0;
                     lib_in_file <= 0;
+                    native_mode <= 0;
+                    check_boot <= 0;
+                    boot_lba <= 0;
                     if (!sd_ok) begin
                         state <= ST_LIB_PAGES;
                     end else begin
@@ -729,7 +792,7 @@ module k9_system #(
                     if ((8'd1 << fat_shift) == fat_spc) begin
                         fat_root_lba <= fat_data_lba + ((fat_root_cl - 32'd2) << fat_shift);
                         dir_sec <= 0;
-                        state <= ST_FAT_DIRREAD;
+                        state <= N_MOUNT;
                     end else if (fat_shift == 7) state <= ST_LIB_PAGES;
                     else fat_shift <= fat_shift + 1'b1;
                 end
@@ -791,6 +854,232 @@ module k9_system #(
                         cnt <= 0;
                         wait_cnt <= 0;
                         state <= SR_ISSUE;
+                    end
+                end
+
+                // FAT32 native directory scanner. Directory and ROM cluster
+                // chains are followed through FAT1; no contiguous-file assumption.
+                N_MOUNT: begin
+                    f_addr <= 9'd11; f_ret <= N_GEOM; state <= SF_START;
+                end
+                N_GEOM: begin
+                    if (f_val[15:0] != 512 || fat_reserved == 0 ||
+                        (fat_nfats != 1 && fat_nfats != 2) || fat_size == 0)
+                        state <= ST_LIB_PAGES;
+                    else begin f_addr <= 9'd32; f_ret <= N_TOTAL; state <= SF_START; end
+                end
+                N_TOTAL: begin
+                    native_total <= f_val;
+                    native_fat_lba <= part_lba + fat_reserved;
+                    native_last_cl <= ((f_val - fat_reserved - (fat_nfats == 2 ? fat_size << 1 : fat_size)) >> fat_shift) + 1;
+                    f_addr <= 9'd40; f_ret <= N_FLAGS; state <= SF_START;
+                end
+                N_FLAGS: begin
+                    if (f_val[7] || native_total <= fat_data_lba - part_lba ||
+                        fat_root_cl < 2 || fat_root_cl > native_last_cl ||
+                        ((native_last_cl >> 7) >= fat_size)) state <= ST_LIB_PAGES;
+                    else begin
+                        native_root <= 1;
+                        native_mode <= 0;
+                        native_rom_cl <= 0; native_legacy_cl <= 0; native_boot_cl <= 0;
+                        native_dir_cl <= fat_root_cl;
+                        native_have_slot <= 0;
+                        native_hops <= 0;
+                        state <= N_BEGIN;
+                    end
+                end
+                N_BEGIN: begin
+                    native_dir_lba <= native_lba(native_dir_cl);
+                    dir_sec <= 0;
+                    native_lfn_valid <= 0;
+                    state <= N_READ;
+                end
+                N_READ: begin
+                    if (dir_sec == fat_spc) begin
+                        native_fat_cl <= native_dir_cl;
+                        native_fat_ret <= N_CHAIN_DONE;
+                        state <= N_FAT;
+                    end else begin
+                        sr_lba <= native_dir_lba + dir_sec;
+                        sr_to_loader <= 0; sr_ret <= N_ENTRY;
+                        dir_ent <= 0;
+                        state <= SR_ISSUE;
+                    end
+                end
+                N_ENTRY: begin
+                    if (sr_err) begin lib_valid <= 0; state <= ST_LIB_PAGES; end
+                    else if (dir_ent == 16) begin dir_sec <= dir_sec + 1'b1; state <= N_READ; end
+                    else begin
+                        native_byte <= 0; sb_ra <= {dir_ent[3:0], 5'd0};
+                        wait_cnt <= 1; state <= N_BYTE;
+                    end
+                end
+                N_BYTE: begin
+                    if (wait_cnt != 0) wait_cnt <= wait_cnt - 1'b1;
+                    else begin
+                        native_entry[native_byte] <= sb_rd;
+                        if (native_byte == 31) state <= N_PARSE;
+                        else begin
+                            native_byte <= native_byte + 1'b1;
+                            sb_ra <= sb_ra + 1'b1; wait_cnt <= 1;
+                        end
+                    end
+                end
+                N_PARSE: begin : parse_native_entry
+                    logic [31:0] cluster, size;
+                    logic [7:0] kind, checksum;
+                    integer pos, off, ordinal;
+                    cluster = {4'd0, native_entry[21][3:0], native_entry[20], native_entry[27], native_entry[26]};
+                    size = {native_entry[31], native_entry[30], native_entry[29], native_entry[28]};
+                    kind = 0;
+                    checksum = native_checksum();
+                    if (upper(native_entry[8]) == "N" && upper(native_entry[9]) == "E" && upper(native_entry[10]) == "S") kind = 1;
+                    if (upper(native_entry[8]) == "G" && upper(native_entry[9]) == "B") begin
+                        if (native_entry[10] == " ") kind = 2;
+                        if (upper(native_entry[10]) == "C") kind = 3;
+                    end
+                    state <= N_NEXT;
+                    if (native_root && !native_have_slot &&
+                        (native_entry[0] == 0 || native_entry[0] == 8'he5)) begin
+                        native_have_slot <= 1;
+                        native_free_lba <= native_dir_lba + dir_sec;
+                        native_free_offset <= {dir_ent[3:0], 5'd0};
+                    end
+                    if (native_entry[0] == 0) state <= N_END;
+                    else if (native_entry[0] == 8'he5) native_lfn_valid <= 0;
+                    else if (native_entry[11] == 8'h0f) begin
+                        ordinal = native_entry[0] & 8'h1f;
+                        if (ordinal >= 1 && ordinal <= 20 && native_entry[12] == 0 &&
+                            native_entry[26] == 0 && native_entry[27] == 0 &&
+                            (native_entry[0][6] || (native_lfn_valid &&
+                             ordinal == native_lfn_next && native_entry[13] == native_lfn_sum))) begin
+                            if (native_entry[0][6]) begin
+                                for (int i = 0; i < 48; i++) native_name[i] <= 0;
+                                native_lfn_sum <= native_entry[13];
+                            end
+                            native_lfn_valid <= 1;
+                            native_lfn_next <= 5'(ordinal - 1);
+                            for (int i = 0; i < 13; i++) begin
+                                pos = (ordinal - 1) * 13 + i;
+                                off = i < 5 ? 1 + i * 2 : i < 11 ? 14 + (i - 5) * 2 : 28 + (i - 11) * 2;
+                                if (pos < 48) native_name[pos] <= native_entry[off + 1] == 0
+                                    ? native_entry[off] : native_entry[off + 1] == 8'hff ? 0 : "?";
+                            end
+                        end else native_lfn_valid <= 0;
+                    end else begin
+                        native_lfn_valid <= 0;
+                        if (native_root) begin
+                            // Fixed short names also exist when Windows creates LFNs.
+                            if ((native_entry[11] & 8'h16) == 8'h10 &&
+                                upper(native_entry[0]) == "R" && upper(native_entry[1]) == "O" && upper(native_entry[2]) == "M" &&
+                                {native_entry[3], native_entry[4], native_entry[5], native_entry[6], native_entry[7], native_entry[8], native_entry[9], native_entry[10]} == 64'h2020202020202020)
+                                native_rom_cl <= cluster;
+                            if ((native_entry[11] & 8'h18) == 0 &&
+                                {native_entry[0], native_entry[1], native_entry[2], native_entry[3], native_entry[4], native_entry[5], native_entry[6], native_entry[7], native_entry[8], native_entry[9], native_entry[10]} == "K9NES   LIB") native_legacy_cl <= cluster;
+                            if ((native_entry[11] & 8'h19) == 0 && size >= 512 &&
+                                {native_entry[0], native_entry[1], native_entry[2], native_entry[3], native_entry[4], native_entry[5], native_entry[6], native_entry[7], native_entry[8], native_entry[9], native_entry[10]} == "K9BOOT  REQ") native_boot_cl <= cluster;
+                        end else if ((native_entry[11] & 8'h1e) == 0 && kind != 0 &&
+                                     size >= 16 && cluster >= 2 && cluster <= native_last_cl && game_count < NATIVE_MAX) begin
+                            native_entry_cl <= cluster; native_entry_size <= size; native_kind <= kind;
+                            if (!(native_lfn_valid && native_lfn_next == 0 && native_lfn_sum == checksum)) begin
+                                for (int i = 0; i < 48; i++) native_name[i] <= 0;
+                                for (int i = 0; i < 8; i++) native_name[i] <= native_entry[i] == " " ? 0 : native_entry[i];
+                            end
+                            cnt <= 0;
+                            state <= N_STORE;
+                        end
+                    end
+                end
+                N_STORE: begin
+                    ni_we <= 1; ni_wa <= {game_count[8:0], cnt[5:0]};
+                    ni_wd <= 0;
+                    if (cnt < 48) ni_wd <= native_name[cnt[5:0]];
+                    case (cnt)
+                        48: ni_wd <= native_entry_cl[7:0]; 49: ni_wd <= native_entry_cl[15:8];
+                        50: ni_wd <= native_entry_cl[23:16]; 51: ni_wd <= native_entry_cl[31:24];
+                        52: ni_wd <= native_entry_size[7:0]; 53: ni_wd <= native_entry_size[15:8];
+                        54: ni_wd <= native_entry_size[23:16]; 55: ni_wd <= native_entry_size[31:24];
+                        60: ni_wd <= native_kind;
+                        default: ;
+                    endcase
+                    cnt <= cnt + 1'b1;
+                    if (cnt == 63) begin game_count <= game_count + 1'b1; state <= N_NEXT; end
+                end
+                N_NEXT: begin dir_ent <= dir_ent + 1'b1; state <= N_ENTRY; end
+                N_CHAIN_DONE: begin
+                    if (sr_err) begin lib_valid <= 0; state <= ST_LIB_PAGES; end
+                    else if (native_next_cl >= 32'h0ffffff8) state <= N_END;
+                    else if (native_next_cl < 2 || native_next_cl > native_last_cl || native_hops >= 65535) begin
+                        lib_valid <= 0; state <= ST_LIB_PAGES;
+                    end else begin
+                        native_dir_cl <= native_next_cl;
+                        native_dir_lba <= native_lba(native_next_cl);
+                        native_hops <= native_hops + 1'b1;
+                        dir_sec <= 0; state <= N_READ;
+                    end
+                end
+                N_END: begin
+                    if (native_root) begin
+                        if (native_rom_cl >= 2 && native_rom_cl <= native_last_cl) begin
+                            native_mode <= 1; native_root <= 0; lib_valid <= 1; game_count <= 0;
+                            native_dir_cl <= native_rom_cl; native_hops <= 0;
+                            boot_lba <= native_boot_cl >= 2 && native_boot_cl <= native_last_cl ? native_lba(native_boot_cl) : 0;
+                            check_boot <= native_boot_cl >= 2 && native_boot_cl <= native_last_cl && !lib_reply;
+                            state <= N_BEGIN;
+                        end else if (native_legacy_cl >= 2 && native_legacy_cl <= native_last_cl) begin
+                            lib_base <= native_lba(native_legacy_cl); lib_in_file <= 1;
+                            sr_lba <= native_lba(native_legacy_cl); sr_ret <= ST_LIB_HDR;
+                            cnt <= 0; wait_cnt <= 0; state <= SR_ISSUE;
+                        end else state <= ST_LIB_PAGES;
+                    end else state <= ST_LIB_PAGES;
+                end
+                N_FAT: begin
+                    if (native_fat_cl < 2 || native_fat_cl > native_last_cl) begin
+                        sr_err <= 1; state <= native_fat_ret;
+                    end else begin
+                        sr_lba <= native_fat_lba + (native_fat_cl >> 7);
+                        sr_to_loader <= 0; sr_ret <= N_FAT_DONE; state <= SR_ISSUE;
+                    end
+                end
+                N_FAT_DONE: begin
+                    if (sr_err) state <= native_fat_ret;
+                    else begin f_addr <= {native_fat_cl[6:0], 2'b00}; f_ret <= N_FAT_VALUE; state <= SF_START; end
+                end
+                N_FAT_VALUE: begin native_next_cl <= f_val & 32'h0fffffff; state <= native_fat_ret; end
+
+                // Copy one index page into the existing sector buffer. The
+                // painter and ROM selector then use their unchanged record format.
+                N_INDEX: begin native_copy_i <= 0; state <= N_INDEX_READ; cache_valid <= 0; end
+                N_INDEX_READ: begin ni_ra <= native_index_base + native_copy_i; wait_cnt <= 1; state <= N_INDEX_WAIT; end
+                N_INDEX_WAIT: begin
+                    if (wait_cnt != 0) wait_cnt <= wait_cnt - 1'b1;
+                    else begin sb_we <= 1; sb_wa <= native_copy_i; sb_wd <= ni_rd; state <= N_INDEX_WRITE; end
+                end
+                N_INDEX_WRITE: begin
+                    if (native_copy_i == 511) begin sr_err <= 0; state <= sr_ret; end
+                    else begin native_copy_i <= native_copy_i + 1'b1; state <= N_INDEX_READ; end
+                end
+                N_ROM_NEXT: begin
+                    if (sr_err || native_next_cl < 2 || native_next_cl > native_last_cl)
+                        state <= ST_GAME_FAIL;
+                    else begin
+                        native_file_cl <= native_next_cl; native_file_sec <= 0;
+                        sr_lba <= native_lba(native_next_cl); sr_to_loader <= 1;
+                        sr_ret <= ST_GAME_NEXT; state <= SR_ISSUE;
+                    end
+                end
+                N_HEADER: begin
+                    if (sr_err) state <= ST_GAME_FAIL;
+                    else begin f_addr <= 9'd4; f_ret <= N_HEADER_CHECK; state <= SF_START; end
+                end
+                N_HEADER_CHECK: begin
+                    native_trainer <= f_val[18];
+                    if (f_val[7:0] == 0 || f_val[7:0] > 32 || f_val[15:8] > 64 ||
+                        rom_size < 16 + (32'(f_val[7:0]) << 14) + (32'(f_val[15:8]) << 13) + (f_val[18] ? 512 : 0))
+                        state <= ST_GAME_FAIL;
+                    else begin
+                        loading <= 1; game_valid <= 0; load_error <= 0; timer <= 0;
+                        state <= ST_GAME_SECTOR;
                     end
                 end
 
@@ -1269,7 +1558,10 @@ module k9_system #(
                 ST_GAME_ENTRY: begin
                     sr_lba <= dir_lba + sel_game[15:3];
                     sr_to_loader <= 0;
-                    if (cache_valid && cache_lba == dir_lba + sel_game[15:3]) begin
+                    if (native_mode) begin
+                        native_index_base <= {sel_game[8:3], 9'd0};
+                        sr_ret <= ST_GAME_START; state <= N_INDEX;
+                    end else if (cache_valid && cache_lba == dir_lba + sel_game[15:3]) begin
                         sr_err <= 0;
                         state <= ST_GAME_START;
                     end else begin
@@ -1298,8 +1590,12 @@ module k9_system #(
                             if (sb_rd != CORE_TYPE && !(CORE_TYPE == 8'd1 && sb_rd == 8'd0) &&
                                 !(CORE_TYPE != 8'd1 && (sb_rd == 8'd2 || sb_rd == 8'd3))) begin
                                 state <= ST_XCORE;            // game for another core
+                            end else if (native_mode && CORE_TYPE == 1) begin
+                                sr_lba <= native_lba(rom_lba); sr_to_loader <= 0;
+                                sr_ret <= N_HEADER; state <= SR_ISSUE;
                             end else begin
                                 state <= ST_GAME_SECTOR;
+                                native_trainer <= 0;
                                 loading <= 1;
                                 game_valid <= 0;
                                 load_error <= 0;
@@ -1315,9 +1611,10 @@ module k9_system #(
                             state <= ST_GAME_FAIL;
                         end else begin
                             load_left <= rom_size;
+                            native_file_cl <= rom_lba; native_file_sec <= 0;
                         end
                     end else if (timer == 8) begin
-                        sr_lba <= rom_lba + lib_base;
+                        sr_lba <= native_mode ? native_lba(rom_lba) : rom_lba + lib_base;
                         sr_to_loader <= 1;
                         sr_ret <= ST_GAME_NEXT;
                         state <= SR_ISSUE;
@@ -1330,7 +1627,11 @@ module k9_system #(
                         loading <= 0;
                         timer <= 0;
                         state <= ST_GAME_FINISH;
+                    end else if (native_mode && native_file_sec + 1 == fat_spc) begin
+                        native_fat_cl <= native_file_cl; native_fat_ret <= N_ROM_NEXT;
+                        state <= N_FAT;
                     end else begin
+                        native_file_sec <= native_file_sec + 1'b1;
                         sr_lba <= sr_lba + 1'b1;
                         sr_ret <= ST_GAME_NEXT;
                         state <= SR_ISSUE;
@@ -1574,7 +1875,7 @@ module k9_system #(
                         sw_lba <= boot_lba;
                         sw_ret <= ST_XCORE_BOOT;
                         sw_i <= 0;
-                        state <= boot_lba != 0 ? SW_FILL : ST_GAME_FAIL;
+                        state <= boot_lba != 0 ? SW_FILL : native_mode ? N_BOOT_ALLOC : ST_GAME_FAIL;
                     end else if (cnt == 128) begin
                         p_row <= 25; p_col <= 0; p_msg <= MSG_NOCORE;
                         p_ret <= ST_IDLE;
@@ -1600,6 +1901,99 @@ module k9_system #(
                 // (game_type, sel_game) when sw_request, else zeros.
                 // For a request being consumed, f_val holds bytes 8..11.
                 // ------------------------------------------------------
+                // Create a normal root K9BOOT.REQ file on first cross-core
+                // launch. Never use an MBR gap or another file's sector. Data
+                // precedes FAT publication, which precedes the directory entry.
+                N_BOOT_ALLOC: begin
+                    if (!native_have_slot) state <= ST_GAME_FAIL;
+                    else begin
+                        native_alloc_cl <= 2;
+                        sr_lba <= native_fat_lba; sr_to_loader <= 0;
+                        sr_ret <= N_BOOT_SCAN; state <= SR_ISSUE;
+                    end
+                end
+                N_BOOT_SCAN: begin
+                    if (sr_err) state <= ST_GAME_FAIL;
+                    else begin f_addr <= {native_alloc_cl[6:0], 2'b00}; f_ret <= N_BOOT_TEST; state <= SF_START; end
+                end
+                N_BOOT_TEST: begin
+                    if ((f_val & 32'h0fffffff) == 0) begin
+                        // A valid request may be written before publication; it
+                        // is unreachable until the directory entry is committed.
+                        sw_request <= 1; sw_lba <= native_lba(native_alloc_cl);
+                        sw_ret <= N_BOOT_FAT; sw_i <= 0; state <= SW_FILL;
+                    end else if (native_alloc_cl >= native_last_cl) state <= ST_GAME_FAIL;
+                    else begin
+                        native_alloc_cl <= native_alloc_cl + 1'b1;
+                        if (native_alloc_cl[6:0] == 127) begin
+                            sr_lba <= sr_lba + 1'b1; sr_ret <= N_BOOT_SCAN; state <= SR_ISSUE;
+                        end else state <= N_BOOT_SCAN;
+                    end
+                end
+                N_BOOT_FAT: begin
+                    if (sr_err) state <= ST_GAME_FAIL;
+                    else begin
+                        native_fat_copy <= 0;
+                        sr_lba <= native_fat_lba + (native_alloc_cl >> 7);
+                        sr_to_loader <= 0; sr_ret <= N_BOOT_FAT_EDIT; state <= SR_ISSUE;
+                    end
+                end
+                N_BOOT_FAT_EDIT: begin
+                    if (sr_err) state <= ST_GAME_FAIL;
+                    else begin native_copy_i <= 0; sw_ret <= N_BOOT_FAT_WRITE; state <= SW_COPY; end
+                end
+                N_BOOT_FAT_WRITE: begin
+                    pk_we <= 1; pk_wa <= 11'd16 + {native_alloc_cl[6:0], 2'b00} + cnt[1:0];
+                    pk_wd <= cnt[1:0] == 3 ? 8'h0f : 8'hff;
+                    cnt <= cnt + 1'b1;
+                    if (cnt == 3) begin
+                        sw_lba <= native_fat_lba + (native_alloc_cl >> 7) + (native_fat_copy == 0 ? 0 : fat_size);
+                        sw_ret <= N_BOOT_DIR; state <= SW_ISSUE;
+                    end
+                end
+                N_BOOT_DIR: begin
+                    if (sr_err) state <= ST_GAME_FAIL;
+                    else if (native_fat_copy + 1 < fat_nfats) begin
+                        native_fat_copy <= native_fat_copy + 1'b1;
+                        sr_lba <= native_fat_lba + fat_size + (native_alloc_cl >> 7);
+                        sr_ret <= N_BOOT_FAT_EDIT; state <= SR_ISSUE;
+                    end else begin
+                        sr_lba <= native_free_lba; sr_ret <= N_BOOT_DIR_EDIT; state <= SR_ISSUE;
+                    end
+                end
+                N_BOOT_DIR_EDIT: begin
+                    if (sr_err) state <= ST_GAME_FAIL;
+                    else begin native_copy_i <= 0; sw_ret <= N_BOOT_READY; state <= SW_COPY; end
+                end
+                N_BOOT_READY: begin
+                    pk_we <= 1; pk_wa <= 11'd16 + native_free_offset + cnt[4:0];
+                    pk_wd <= 0;
+                    case (cnt)
+                        0: pk_wd <= "K"; 1: pk_wd <= "9"; 2: pk_wd <= "B";
+                        3: pk_wd <= "O"; 4: pk_wd <= "O"; 5: pk_wd <= "T";
+                        6, 7: pk_wd <= " "; 8: pk_wd <= "R"; 9: pk_wd <= "E"; 10: pk_wd <= "Q";
+                        11: pk_wd <= 8'h20;
+                        20: pk_wd <= native_alloc_cl[23:16]; 21: pk_wd <= native_alloc_cl[31:24];
+                        26: pk_wd <= native_alloc_cl[7:0]; 27: pk_wd <= native_alloc_cl[15:8];
+                        29: pk_wd <= 8'd2;
+                        default: ;
+                    endcase
+                    cnt <= cnt + 1'b1;
+                    if (cnt == 31) begin
+                        boot_lba <= native_lba(native_alloc_cl);
+                        sw_lba <= native_free_lba; sw_ret <= ST_XCORE_BOOT; state <= SW_ISSUE;
+                    end
+                end
+                // Sector-preserving read/modify/write helper for metadata.
+                SW_COPY: begin sb_ra <= native_copy_i; wait_cnt <= 1; state <= SW_COPY_WAIT; end
+                SW_COPY_WAIT: begin
+                    if (wait_cnt != 0) wait_cnt <= wait_cnt - 1'b1;
+                    else begin pk_we <= 1; pk_wa <= 11'd16 + native_copy_i; pk_wd <= sb_rd; state <= SW_COPY_WRITE; end
+                end
+                SW_COPY_WRITE: begin
+                    if (native_copy_i == 511) begin cnt <= 0; state <= sw_ret; end
+                    else begin native_copy_i <= native_copy_i + 1'b1; state <= SW_COPY; end
+                end
                 SW_FILL: begin
                     pk_we <= 1;
                     pk_wa <= 11'd16 + sw_i;
@@ -1686,7 +2080,10 @@ module k9_system #(
                 end
                 P_ENTRY: begin
                     // row p_row shows game p_idx: " 0001 name..."
-                    if (cache_valid && cache_lba == dir_lba + p_idx[15:3]) begin
+                    if (native_mode) begin
+                        native_index_base <= {p_idx[8:3], 9'd0};
+                        sr_ret <= P_ENTRY_READ; state <= N_INDEX;
+                    end else if (cache_valid && cache_lba == dir_lba + p_idx[15:3]) begin
                         sr_err <= 0;
                         state <= P_ENTRY_READ;
                     end else begin

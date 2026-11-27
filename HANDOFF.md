@@ -1,6 +1,22 @@
 # 交接单（HANDOFF）
 
-最后更新：2026-11-22。新接手的人先读本文件，再读 README.md 和 docs/PROTOCOL.md。
+最后更新：2026-11-27。新接手的人先读本文件，再读 README.md 和 docs/PROTOCOL.md。
+
+## 2026-11-27：原始 ROM 目录与统一游戏中心
+
+- **当前正式方式**：FAT32 `/rom` 原始 `.nes/.gb/.gbc`，直接拷贝即可。共用 `rtl/k9_system.sv` 扫描，BRAM 最多 512 条；支持 LFN 校验、碎片 ROM、根目录与 rom 扩展簇链、分区卡与 superfloppy。只扫描第一层，顺序为目录顺序；中文文件名在板上用 `?`，GUI 完整保留。旧库只在 `/rom` 不存在时回退。
+- **跨核心请求**：原始文件模式用根目录普通 `K9BOOT.REQ`，上位机预建，纯电脑文件复制卡首次切核也会由 FPGA 创建（FAT 两份、数据、目录发布）；无空目录项/空闲簇时安全失败。旧库仍使用库内请求扇区。不能覆盖 LBA0、MBR 前间隙或其他文件。
+- **上位机**：`python host/k9game.py gui` 或双击根目录 `游戏中心.cmd`；`host/k9gui.py`（tkinter，自带库）统一文件/目录导入、搜索、批量删除、启动和键盘/屏幕手柄。单 worker 单 UDP socket 串行，传输时松键，焦点离开手柄区域自动松键，忙时禁止退出。删除确认，同名覆盖明确授权，默认读回校验。
+- **CLI**：`sd-write` / `sd-add` 默认增量复制 `/rom`，可 `--replace --verify`；`sd-delete` / `sd-rm` 精确文件名。`--legacy` 才重建旧库，`sd-image/--raw` 仍为旧格式。不能并行运行多个管理客户端。
+- **固件已更新到 Flash**：NES `6b098b73` @0，GB/GBC `6b098b75` @0x400000。每槽 4282 个读回块一致。Vivado 2019.1 正式构建 NES setup/hold +0.462/+0.022 ns；GB +1.546/+0.029 ns。未改第三方核心。
+- **板测**：JTAG 新固件、旧库回退、原文件导入/同名拒绝/替换/删除、trainer、文件逐字节校验、GB→NES→GBC→NES 切核自动加载及请求清空都通过。Vivado `boot_hw_device` 从 Flash 重配，BOOT_STATUS=1，进入新菜单；没有遥控切断电源，未做真正物理掉电测试。
+- **GUI 实机测试**：Tk 事件循环 + worker 实际连接、列游戏、搜索、PAD 状态回读及释放、刷新、断开通过；通过 GUI submit 调度的导入、校验进度、启动、同名替换、删除完整流程也通过（`tests/test_gui.py --transfer`，有副作用、仅隔离测试文件）。桌面 Computer Use native pipe 不可用（按技能重试和重置后仍失败），未完成自动点击和布局截图目视验收；不要把程序级测试当成鼠标流程验收。
+- **画面与声音边界**：NES Jackal 原文件加载后的帧缓冲截图已目视确认标题画面，三个 PRG 地址读回一致，板上 32 KB BIST 无错。GB/GBC 这里只验证加载与切核，原有 GB 顶层 FB_READ 返回 0，不能凭当前网络截图确认彩色画面；HDMI 声音和 GB/GBC 实际游玩仍需现场。
+- **卡上保留用户游戏**：`/rom/Jackal.nes` 与 `/rom/KOUDAI.gbc` 从原有两条库记录迁移，SHA-256 一致。旧 `K9NES.LIB`、`umac0_v1_10mb.img` 和 System Volume Information 未动；检查写入日志的 5031 个扇区与两份旧文件的 24864 个保护扇区无交集，所有写入在分区内，MBR 字节一致。测试专用 trainer、`k9_smoke.gb` 已删除，电脑源文件保留。板子最终留在 NES 菜单、两个原游戏。
+- **本机恢复证据（build 不纳入 git）**：`build/native_backup/{nes,gb}_flash.bin`（每槽原 0x220000 字节）、旧 bit/bin；`build/native_acceptance/original_roms/` 原游戏备份；`original.json` 原目录信息与散列、`mbr.bin`、`sd_before_native_writes.bin` 每条 `uint32 LBA + 512 bytes` 的写前备份。`build/native_acceptance/board_test.log`、`multiboot.log`、`gui_board.log`、`flash_boot.log`；NES 标题截图 `jackal_after_startup.png`。需要恢复时先确认卡与当前卷匹配，不要直接盲写备份。
+- **回归**：`tests/test_fat32.py`、`tests/test_native.py`（7-Zip 独立 FAT 读取）、`tests/test_gui.py`、`tests/test_gui.py --board`；`sim_system.ps1` 包含旧专用卡、旧 FAT 库、原始文件、空/缺失目录、512 上限、superfloppy、断链和超限 ROM；`sim_sdram.ps1` / `sim_iprog.ps1` 通过。`tests/board_native.py` 是显式板测，不应当作无副作用单元测试直接运行。
+
+以下 2026-11-22 记录为历史背景，旧固件号/旧 SD 条目数不代表当前状态。
 
 ## 已完成并在板上验证
 

@@ -4,9 +4,44 @@
 
 - HDMI 输出 720p，设计带 48 kHz 音频。NES 默认按 4:3 显示，GB/GBC 画面放大 5 倍并居中。
 - NES 位流位于 Flash `0x000000`，GB/GBC 位流位于 `0x400000`。默认从 Flash 进入 NES 菜单，在菜单中选游戏会自动切换到对应核心并加载游戏。
-- 两个核心共用 FAT32 SD 卡根目录的 `K9NES.LIB`，支持 `.nes`、`.gb` 和 `.gbc`。以太网用于手柄输入、写游戏库和调试。
+- 两个核心直接扫描 FAT32 SD 卡根目录下的 `rom` 文件夹，支持原始 `.nes`、`.gb` 和 `.gbc` 文件，普通文件复制即可导入，无需打包。以太网用于手柄、游戏管理和调试。没有 `rom` 文件夹时兼容旧 `K9NES.LIB`。
 
-## 当前状态（2026-11-22）
+## 原始 ROM 与桌面游戏中心（2026-11-27）
+
+双击项目根目录的 **`游戏中心.cmd`**，或运行 `python host/k9game.py gui`。仅需 Python 自带的 tkinter，无需额外安装 GUI 库。
+
+- 填写本机直连网卡 IP 和板卡 IP，点击「连接设备」。
+- 游戏列表支持搜索，双击或点击「启动」运行；切换 NES / GB / GBC 自动完成。
+- 「导入文件」或「导入文件夹」通过以太网将原始文件写入 `/rom`，不会重建整个游戏库或删除其他游戏。目录导入包含子目录，统一平铺到 `/rom`；重名文件会拒绝，替换需勾选并确认。
+- 多选游戏后可删除，操作前显示确认；默认开启写后读回校验。
+- 点击右侧手柄区域后使用键盘或屏幕按键；移开焦点自动松键。网络读写在后台串行执行，导入时暂停手柄，退出时不会中断卡写入。
+
+也可以取出 SD 卡，在电脑上直接建立 `rom` 文件夹并拷贝原始文件。重新上电、重新插卡后执行 SD 初始化，或在上位机点击「刷新列表」。**必须 FAT32、512 字节扇区，不支持 exFAT/NTFS。**
+
+```text
+SD 卡/
+  rom/
+    Jackal.nes
+    Game Boy.gb
+    Color Game.gbc
+```
+
+支持 FAT32 分区卡和无分区表卡、碎片文件、扩展目录簇链和长文件名；只扫描 `/rom` 第一层，按目录实际顺序显示前 512 个游戏。隐藏/系统文件和子目录不显示。板上菜单最多显示文件名开头 34 字符，现有 ASCII 字库不能显示中文（显示 `?`），上位机保留并显示完整中文文件名。NES PRG/CHR 各限 512 KB，GB/GBC ROM 限 4 MB；不改变原始文件，NES trainer 在 FPGA 加载时跳过。
+
+跨核心请求使用根目录普通文件 `K9BOOT.REQ`（512 字节）。上位机导入时创建；直接用电脑复制游戏的卡，FPGA 首次切核时会自行创建。若根目录无空目录项或卡无空闲簇，首次切核会失败，不会覆盖其他文件；可用上位机导入一次预建该文件。保留此文件即可，系统只在切核时写入并在目标核心消费后清空。
+
+```powershell
+python host/k9game.py sd-write D:\roms --verify
+python host/k9game.py sd-add "D:\roms\Game.nes" --replace --verify
+python host/k9game.py sd-delete "Game.nes"
+python host/k9game.py list
+```
+
+`sd-write` / `sd-add` 默认复制原始文件。`sd-write --legacy` 仍可重建旧 `K9NES.LIB`，`sd-image` / `--raw` 是旧格式；**有现有数据的卡绝不要使用 `--raw`**。`rom` 存在时优先于旧库，两个列表不会合并。不要在传输中拔卡或断电，默认拒绝覆盖同名 ROM，替换失败时优先保留旧数据，但 FAT32 不是日志文件系统。
+
+## 当前状态（2026-11-27）
+
+新目录与 GUI 已完成综合、Flash 读回校验、真实板卡文件管理/手柄回包/跨核心自动加载测试；NES Jackal 标题画面已通过网络帧缓冲截图确认。当前卡上两个用户游戏已迁移到 `/rom`，旧合并库和其他文件保留。GUI 鼠标流程/外观、HDMI 音频、GB/GBC 游戏画面仍需现场确认。详细证据和备份路径见 HANDOFF。
 
 | 核心 | 已在板上验证 | 还需确认 |
 |---|---|---|
@@ -17,7 +52,7 @@
 
 ## 快速开始
 
-当前板子已经固化双核心，SD 卡中有 5 个 NES 测试条目。可以直接在 NES 菜单选择现有条目。要在菜单里玩 GB/GBC，把想保留的 NES ROM 和待测试的 GB/GBC ROM 一起放进同一个目录，再从项目根目录运行以下命令。
+当前板子已连接双核心系统。可直接把 NES、GB/GBC 原始 ROM 放进 SD 卡 `/rom`，或从项目根目录运行以下命令。
 
 ```powershell
 python host\k9game.py status
@@ -26,7 +61,7 @@ python host\k9game.py list
 python host\k9game.py pad
 ```
 
-`sd-write` 默认更新 FAT32 根目录的 `K9NES.LIB`，保留卡上其他文件。每次写入会重建整份游戏库，请把希望保留在菜单中的 ROM 一并传入。有数据的这张卡请使用默认 FAT32 模式。`--raw` 会写入 LBA 0，适用于可整卡覆盖的专用卡。
+`sd-write` 默认增量写入 FAT32 `/rom`，保留卡上其他游戏与文件，同名替换需加 `--replace`。旧库模式需显式加 `--legacy`；有数据的卡不要使用 `--raw`。
 
 只有网线时，当前 NES 核心也可直接上传 `.nes` 文件并打开键盘手柄。
 
@@ -72,7 +107,9 @@ Enter = START，空格/右 Shift = SELECT，Esc = 打开菜单，F5 = 复位游�
 | `status` | 显示板子状态 |
 | `load ROM.nes [--pad]` | 通过以太网向 NES 核心上传 ROM 并运行 |
 | `pad` | 键盘手柄窗口（tkinter，无需额外安装） |
-| `sd-write ROM目录或文件... [--verify]` | 将 NES、GB 和 GBC ROM 写入 FAT32 的 K9NES.LIB |
+| `gui` | 图形游戏管理与以太网键盘手柄 |
+| `sd-write` / `sd-add ROM目录或文件... [--verify] [--replace]` | 增量复制原始文件到 FAT32 `/rom` |
+| `sd-delete` / `sd-rm 文件名...` | 删除 `/rom` 中精确指定的 ROM 文件 |
 | `sd-image ROMS -o lib.img` | 只生成镜像文件，可用 Win32DiskImager / dd 写卡 |
 | `list` | 列出 SD 卡游戏库 |
 | `select N` / `menu` / `menu --close` / `reset` | 远程控制 |
