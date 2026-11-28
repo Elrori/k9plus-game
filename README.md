@@ -6,6 +6,15 @@
 - NES 位流位于 Flash `0x000000`，GB/GBC 位流位于 `0x400000`。默认从 Flash 进入 NES 菜单，在菜单中选游戏会自动切换到对应核心并加载游戏。
 - 两个核心直接扫描 FAT32 SD 卡根目录下的 `rom` 文件夹，支持原始 `.nes`、`.gb` 和 `.gbc` 文件，普通文件复制即可导入，无需打包。以太网用于手柄、游戏管理和调试。没有 `rom` 文件夹时兼容旧 `K9NES.LIB`。
 
+## GBA 研究与首阶段实施（2026-11-28）
+
+**尚无可玩的 GBA 固件，菜单/游戏中心暂不提供 `.gba` 启动。**
+已核实板载 SDRAM 是 8 MiB，并完成 GBATang 基础核心的 XC7A50T 资源综合
+（16,321 LUT、41 RAMB36、24 DSP），以及独立 packed SDRAM / 字节写合并 /
+ROM cache 原型。SD 只能后备只读 ROM，不能代替实时 RAM/VRAM，也不能保证
+所有 32 MiB 游戏原速运行。方案、测试入口、证据与未完成项见
+[GBA 可行性报告](docs/GBA_FEASIBILITY.md)。本阶段未替换现有 NES/GB 位流。
+
 ## 原始 ROM 与桌面游戏中心（2026-11-27）
 
 双击项目根目录的 **`游戏中心.cmd`**，或运行 `python host/k9game.py gui`。仅需 Python 自带的 tkinter，无需额外安装 GUI 库。

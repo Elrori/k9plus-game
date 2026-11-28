@@ -6,3 +6,4 @@ usage_statistics_webtalk.*
 __pycache__/
 third_party/nestang/
 third_party/gameboy/
+third_party/gbatang/

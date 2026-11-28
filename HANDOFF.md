@@ -1,6 +1,19 @@
 # 交接单（HANDOFF）
 
-最后更新：2026-11-27。新接手的人先读本文件，再读 README.md 和 docs/PROTOCOL.md。
+最后更新：2026-11-28。新接手的人先读本文件，再读 README.md 和 docs/PROTOCOL.md。
+
+## 2026-11-28：GBA 可行性与首阶段存储原型
+
+- **当前边界：尚无可玩的 GBA 固件**。没有 GBA bitstream、HDMI/APU/输入集成、板级时序或游戏兼容性通过结论；菜单和游戏中心不增加 `.gba` 启动入口。正式 NES/GB 构建与位流保持不变。完整分析、复现命令和 gate 见 `docs/GBA_FEASIBILITY.md`。
+- **硬件纠正与方案**：M12L64322A 为 2M×32-bit，物理 8 MiB；DQM 接地不等于只有 2 MiB。采用独立 GBA 位流、packed SDRAM、byte/halfword 原子 RMW；SD 仅后备只读 ROM，不能替代实时 RAM/VRAM。4 MiB / 512-byte line cache 可覆盖 32 MiB ROM 地址，但不能保证所有游戏原速或全部卡带外设。先小 ROM 全驻留验证，再接 FAT 随机映射和 SD 分页。
+- **核心资源 gate 已做**：固定 GBATang `a8f9d182053a8108a7859c35613794cae9b72319`，生成兼容副本，不改第三方 tracked 源码。Vivado 2019.1 / XC7A50T OOC synth / opt 为 16,321 / 16,166 LUT、9,744 FF、41 RAMB36、24 DSP；保留基础 CPU/PPU/APU/DMA/timer 等，不含平台壳。不是功能等价或时序证明，32 条内部 MMIO 三态转逻辑 critical warning 尚需重构与回归。`scripts/prep_gba_probe.py` / `scripts/build_gba_probe.tcl` 可复现，证据 `build/gba_probe/`，manifest 记录来源和生成文件散列。
+- **已实施独立模块**：`rtl/gba/gba_masked_memory.sv` 原子 RMW / timeout 隔离；`gba_rom_cache.sv` 完整扇区接收、128 word 写 ACK 后发布 tag、失效/越界/短读/超时处理；`sdram_gba_packed.sv` 真实 8 MiB pin 后端、初始化/刷新/BL1 auto-precharge。这些尚未与 GBA 核、FAT 和板级顶层接通。全核 CE 必须同步冻结模拟时间并由常开响应 bridge 解除，不能简单反相 stall 门控所有消费者。
+- **最终仿真**：`.\sim_gba_memory.ps1` 六组全 PASS；RMW 903 checks，cache 351 checks / 66 SD reads / 7,037 memory transactions；SDRAM 66.667 MHz CL2/CL3 各 28,583 checks、50 MHz CL2 26,294、85 MHz CL2 30,475，每组 809 次访问。独立行为 pin 模型不是原厂模型，未遍历 2M word，也不是板上 BIST。最终 SDRAM RTL SHA-256 `818d03ab8e4a200bdb3c4042d1360f154667cc718fc6beaafae7569cce9c23e9`。
+- **最终存储资源检查**：`scripts/build_gba_memory_probe.tcl` synth → opt → DRC → DCP 全部完成。cache synth/opt 250/249 LUT、234 FF、1 RAMB36+1 RAMB18；RMW 95 LUT、106 FF；packed OOC 230 LUT、296 FF，正常 pin top 199/198 LUT、327 FF；均 0 DSP。data/T IOB 控制集引起的 AVAL-250 已修复且脚本禁止复发；pin probe 无板级 XDC，仍有 NSTD/UCIO 两个 DRC critical，不能生成位流。OOC 的 32 条外部 pin 三态诊断另行保留，不等于核心 MMIO 警告已解决。证据 `build/gba_memory_probe/summary.tsv` 等。
+- **性能限制已量化**：66.667 MHz / CL2，忽略刷新/仲裁等的理想仿真中，packed 单字 ACK 10 clk、cache hit 消费者取数 13 clk、连续命中请求间隔 14 clk（约 19.05 MB/s）；收完 SD 扇区后写入/发布 tag 另需约 23.04 us。100% 命中也非单周期，需 L1/预取/高效 SDRAM 调度和真实访问 trace，不能宣称满速。计时证据 `build/gba_research/cache_timing/`。
+- **只读板测**：`host/gba_probe.py` 只用 PING / SD_READ，不初始化卡、不切菜单、不启动/重启、不写 SD/Flash。最终 `/rom/KOUDAI.gbc` 48 次（24 随机+24重复）内容一致；PING 中位数 0.266 ms，512 B SD_READ 往返中位数 0.891 ms / p95 0.912 / max 0.947。包含网络/主机/固件，不是裸 SD 或 GBA 缺页时间。最终板卡 NES `6b098b73`、菜单、SDHC ready、6 游戏、无游戏运行、joy0、bad packets0；板卡 IP `169.254.75.57`，本机 `169.254.172.8`，UDP50100。本阶段没有 JTAG 编程、Flash 或 SD 写入。
+- **软件回归**：新增 `tests/test_gba_probe.py` 8 项通过，覆盖最坏 32 MiB 映射、碎片/短链/环链和只读属性；`tests/test_fat32.py`、`tests/test_native.py`（7-Zip 独立读取）、`tests/test_gui.py` 离线与新 Python 编译通过。未重做 GUI 点击或原 NES/GB 全套实机验收。
+- **下一实施 gate**：真实 SDRAM packed/RMW 约束和 BIST；核心 RAM/MMIO 功能回归及全机 CE；小 ROM 驻留的音画/输入；随后 FAT 映射/SD 仲裁/大 ROM 压力/存档持久化。须分别过关后才发布 GBA 菜单和 Flash 槽。用户 SD 包含重要数据及分区前数据，禁止用裸扇区当交换区，绝不可 raw/格式化或写 LBA0。
 
 ## 2026-11-27：原始 ROM 目录与统一游戏中心
 
