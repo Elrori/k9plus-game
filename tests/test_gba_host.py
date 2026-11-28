@@ -51,5 +51,36 @@ class GbaHostTests(unittest.TestCase):
             with patch.object(gba.k,'progress_bar',return_value=lambda *args:None):
                 with self.assertRaisesRegex(RuntimeError,'no progress'):
                     gba.load(Board(),path)
+    def test_paged_load_fragmented_file_read_only(self):
+        import fat32
+        image=fat32.format_image(8192,part_lba=64,spc=1)
+        def read(lba):return bytes(image[lba*512:(lba+1)*512])
+        def write(blocks):
+            for lba,data in blocks:image[lba*512:(lba+1)*512]=data
+        volume=fat32.Fat32(read,write);directory=volume.mkdir('rom')
+        data=bytes(self.valid())+bytes(range(256))*4
+        entry=volume.write_native('Paged.gba',data,directory)
+        chain=volume.chain(entry.cluster);other=volume._allocate(1)[0]
+        write([(volume.cluster_lba(other),read(volume.cluster_lba(chain[1])))])
+        volume.put(chain[0],other);volume.put(other,chain[2]);volume.put(chain[1],0);volume.flush_fat()
+        original=bytes(image)
+        class Board:
+            def __init__(self):self.table=bytearray();self.started=False
+            def sd_read(self,lba):return read(lba)
+            def request(self,cmd,a=0,b=0,payload=b'',**kwargs):
+                if cmd==0x70:
+                    status=bytearray(128);status[0]=1;status[12:16]=b'4GBA';status[71]=1;return 0,bytes(status)
+                if cmd==0x21:
+                    self.table.extend(payload);return 0,struct.pack('<I',len(self.table))
+                if cmd==0x52:return 0,struct.pack('<I',a)+bytes(self.table[a-0x700000:a-0x700000+b])
+                if cmd==0x22:self.started=True
+                return 0,b''
+        board=Board()
+        with patch.object(gba.k,'progress_bar',return_value=lambda *args:None):gba.load_sd(board,'Paged.gba')
+        self.assertTrue(board.started);self.assertEqual(bytes(image),original)
+        self.assertEqual(struct.unpack('<III',board.table),tuple(volume.cluster_lba(c) for c in [chain[0],other,chain[2]]))
+    def test_validate_32mib_paged(self):
+        gba.validate_rom(self.valid()+bytes(0x2000000-192),0x2000000)
+        with self.assertRaisesRegex(ValueError,'32 MiB'):gba.validate_rom(self.valid()+bytes(0x2000001-192),0x2000000)
 
 if __name__=='__main__':unittest.main()

@@ -8,13 +8,13 @@ import time
 import k9game as k
 
 
-def validate_rom(data):
+def validate_rom(data, max_size=0x780000):
     if data[:4] == b'PK\x03\x04':
         raise ValueError('This .gba is a ZIP archive; extract the actual ROM first')
     if len(data)<192 or data[0xb2]!=0x96 or ((sum(data[0xa0:0xbd])+data[0xbd]+0x19)&255):
         raise ValueError('Invalid GBA header/checksum; refusing to execute')
-    if len(data)>0x780000:
-        raise ValueError('ROM exceeds resident 7.5 MiB limit; SD paging is not yet enabled')
+    if len(data)>max_size:
+        raise ValueError('ROM exceeds resident 7.5 MiB limit' if max_size==0x780000 else 'ROM exceeds GBA 32 MiB limit')
 
 
 def info(board):
@@ -29,7 +29,71 @@ def info(board):
                 pixels=struct.unpack_from('<I', data, 56)[0],
                 transactions=struct.unpack_from('<I', data, 60)[0],
                 loaded=struct.unpack_from('<I', data, 64)[0], fault=bool(data[68]),
-                joy=status.joy1)
+                joy=status.joy1, paged=bool(data[69]), paused=bool(data[70]),
+                paging_supported=bool(data[71]),
+                hits=struct.unpack_from('<I',data,72)[0],
+                misses=struct.unpack_from('<I',data,76)[0],
+                rom_size=struct.unpack_from('<I',data,80)[0])
+
+
+def backup_type(data):
+    return (2 if b'FLASH1M_V' in data else 1 if b'FLASH512_V' in data or b'FLASH_V' in data
+            else 4 if b'EEPROM_V' in data else 3 if b'SRAM_V' in data or b'SRAM_F_V' in data else 0)
+
+
+def sd_games(board):
+    """Explicit stop + read-only FAT enumeration, also for GUI selection."""
+    import fat32
+    if not info(board)['paging_supported']:raise k.K9Error('This firmware has no SD paging support')
+    board.request(0x30,1);time.sleep(.06)
+    result,_=board.request(k.CMD_SD_INIT,timeout=5)
+    if result:raise k.K9Error('SD initialization failed')
+    def deny(_):raise RuntimeError('GBA SD selection is strictly read-only')
+    volume=fat32.Fat32(board.sd_read,deny)
+    directory=volume.lookup('rom')
+    if directory is None or not directory.is_dir:return []
+    return [(e.name,e.size) for e in volume.entries(directory.cluster)
+            if not e.is_dir and e.name.lower().endswith('.gba') and 192<=e.size<=0x2000000]
+
+
+def load_sd(board, filename):
+    """Start an existing /rom FAT file; absolutely no SD/Flash writes."""
+    import fat32
+    from gba_probe import build_rom_map
+    if not info(board)['paging_supported']:
+        raise k.K9Error('This firmware has no SD paging support')
+    board.request(0x30,1);time.sleep(.06)
+    result,_=board.request(k.CMD_SD_INIT,timeout=5)
+    if result:raise k.K9Error('SD initialization failed')
+    def deny(_):raise RuntimeError('load_sd is strictly read-only')
+    volume=fat32.Fat32(board.sd_read,deny)
+    directory=volume.lookup('rom')
+    if directory is None or not directory.is_dir:raise k.K9Error('No /rom directory; copy a .gba file there first')
+    entry=volume.lookup(filename,directory.cluster)
+    if entry is None or entry.is_dir or not entry.name.lower().endswith('.gba'):
+        raise k.K9Error('Expected an existing /rom/*.gba file')
+    mapping=build_rom_map(volume,entry)
+    data=bytearray();read_progress=k.progress_bar('verify')
+    for sector in range(mapping.sectors):
+        data.extend(board.sd_read(mapping.lba(sector)))
+        if sector%128==0 or sector+1==mapping.sectors:read_progress(min(len(data),entry.size),entry.size)
+    data=bytes(data[:entry.size]);validate_rom(data,0x2000000)
+    if len(data)%4:raise ValueError('Paged ROM must be word aligned')
+    result,_=board.request(0x73,len(data),backup_type(data),timeout=4)
+    if result:raise k.K9Error('PAGED_BEGIN refused')
+    table=b''.join(struct.pack('<I',mapping.lba(sector)) for sector in range(mapping.sectors))
+    progress=k.progress_bar('write')
+    for offset in range(0,len(table),1024):
+        chunk=table[offset:offset+1024]
+        result,payload=board.request(0x21,offset,len(chunk),chunk,timeout=1)
+        if result or payload!=struct.pack('<I',offset+len(chunk)):raise k.K9Error('FAT map upload failed')
+        progress(offset+len(chunk),len(table))
+    if read_mem(board,0x700000,len(table))!=table:raise k.K9Error('FAT map readback mismatch')
+    result,_=board.request(0x74,volume.data_lba,volume.part_lba+volume.total)
+    if result:raise k.K9Error('FAT data bounds refused')
+    result,_=board.request(0x22)
+    if result:raise k.K9Error('Paged start refused')
+    print('GBA_SD_STARTED',entry.name,'bytes='+str(len(data)),'sha256='+hashlib.sha256(data).hexdigest())
 
 
 def read_mem(board, address, size, progress=None):
@@ -55,8 +119,7 @@ def load(board, path, verify=True):
         raise ValueError('resident bring-up ROM must be 192 bytes to 7.5 MiB')
     if len(data) % 4:
         data += bytes([255]) * (-len(data) % 4)
-    backup = (2 if b'FLASH1M_V' in data else 1 if b'FLASH512_V' in data or b'FLASH_V' in data
-              else 4 if b'EEPROM_V' in data else 3 if b'SRAM_V' in data or b'SRAM_F_V' in data else 0)
+    backup = backup_type(data)
     board.request(0x30, 1)
     time.sleep(0.05)
     result, _ = board.request(0x20, len(data), backup, timeout=4.0)
@@ -128,6 +191,7 @@ def main():
     sp = p.add_subparsers(dest='cmd', required=True)
     sp.add_parser('status')
     lp = sp.add_parser('load'); lp.add_argument('path', type=Path);lp.add_argument('--no-verify', action='store_true')
+    sd = sp.add_parser('load-sd');sd.add_argument('filename',help='Existing .gba filename inside /rom; read-only')
     ss = sp.add_parser('screenshot');ss.add_argument('path', type=Path)
     pp = sp.add_parser('press');pp.add_argument('mask', type=lambda x:int(x,0));pp.add_argument('--seconds',type=float,default=0.2)
     sp.add_parser('stop')
@@ -136,6 +200,7 @@ def main():
     try:
         print(json.dumps(info(board),ensure_ascii=False))
         if a.cmd=='load':load(board,a.path,not a.no_verify)
+        elif a.cmd=='load-sd':load_sd(board,a.filename)
         elif a.cmd=='screenshot':screenshot(board,a.path)
         elif a.cmd=='stop':board.request(0x30,1)
         elif a.cmd=='press':

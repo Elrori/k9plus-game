@@ -49,9 +49,11 @@ module sd_spi #(
     logic [7:0] spi_sh;
     logic [2:0] spi_bit;
     logic       spi_high;
-    logic [5:0] spi_div;
+    localparam DIV_BITS = $clog2(SLOW_HALF > FAST_HALF ? SLOW_HALF : FAST_HALF) > 0 ?
+                         $clog2(SLOW_HALF > FAST_HALF ? SLOW_HALF : FAST_HALF) : 1;
+    logic [DIV_BITS-1:0] spi_div;
 
-    wire [5:0] half = fast ? 6'(FAST_HALF - 1) : 6'(SLOW_HALF - 1);
+    wire [DIV_BITS-1:0] half = fast ? DIV_BITS'(FAST_HALF - 1) : DIV_BITS'(SLOW_HALF - 1);
 
     always_ff @(posedge clk) begin
         spi_done <= 0;

@@ -1,7 +1,7 @@
 // Resident first-stage memory map. CPU and debug share one packed/RMW backend.
 // ROM <=7.5MiB; EWRAM=0x780000, backup=0x7c0000 (128KiB).
 module gba_resident_bridge(
- input wire mclk, resetn, input wire cpu_rd,cpu_wr,
+ input wire mclk, resetn, input wire cpu_rd,cpu_wr,input wire cpu_paused,
  input wire [25:2] cpu_addr, input wire [31:0] cpu_wdata,
  input wire [3:0] cpu_be, input wire [1:0] cpu_port,
  output logic [31:0] cpu_rdata [1:3], output logic cpu_ready,
@@ -14,7 +14,8 @@ module gba_resident_bridge(
  output wire [20:0] req_addr,output wire [31:0] req_wdata,
  output wire [3:0] req_strb,input wire rsp_valid,
  input wire [31:0] rsp_rdata,input wire rsp_error,
- output logic fault,output logic [31:0] transactions
+ output logic fault,output logic [31:0] transactions,
+ output logic req_rom,output logic [24:0] req_rom_addr
 );
  logic request_toggle=0, response_toggle=0;
  logic [23:0] ca; logic [31:0] cd; logic [3:0] cb;
@@ -33,7 +34,7 @@ module gba_resident_bridge(
        ca<=cpu_addr;cd<=cpu_wdata;cb<=cpu_be;cw<=cpu_wr;cp<=cpu_port;
        request_toggle<=!request_toggle;pending<=1;
      end
-     if(pending && rs[1]==request_toggle) begin
+     if(pending && rs[1]==request_toggle && !cpu_paused) begin
        case(response_port)
          1:cpu_rdata[1]<=expanded_data;
          2:cpu_rdata[2]<=expanded_data;
@@ -62,13 +63,19 @@ module gba_resident_bridge(
  always @(posedge clk) begin
    qs<={qs[0],request_toggle};cpu_reset_sync<={cpu_reset_sync[0],resetn};host_done<=0;
    if(rst) begin state<=0;seen<=0;qs<=0;response_toggle<=0;fault<=0;transactions<=0;end
+   else if(!enabled&&owner&&state!=0)begin
+     // Abandon a stopped CPU request; backend wrapper independently drains
+     // its physical transaction before accepting a new host operation.
+     state<=0;seen<=0;qs<=0;response_toggle<=0;
+   end
    else case(state)
      0:begin
        if(!enabled)begin seen<=0;qs<=0;response_toggle<=0;end
        if(host_valid&&host_ready) begin
-         owner<=0;w<=host_write;addr<=host_addr;data<=host_wdata;be<=host_strb;state<=1;
+         owner<=0;w<=host_write;addr<=host_addr;data<=host_wdata;be<=host_strb;state<=1;req_rom<=0;
        end else if(enabled && qs[1]!=seen) begin
          owner<=1;seen<=qs[1];w<=cw;data<=cd;be<=cb;state<=1;
+         req_rom<=!ca[23];req_rom_addr<={ca[22:0],2'b0};
          if(!ca[23]) addr<=ca[20:0];
          else if(ca[23:16]==8'h80) addr<=21'h1e0000+ca[15:0];
          else addr<=21'h1f0000+{7'd0,ca[13:0]};

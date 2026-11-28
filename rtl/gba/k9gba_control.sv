@@ -10,11 +10,17 @@ module k9gba_control #(parameter [31:0] BUILD_ID=0)(
  input wire mem_busy,fault,input wire [31:0] transactions,
  input wire [27:0] pc,input wire [31:0] frames,pixels,
  input wire [15:0] fb_data,input wire fb_valid,output logic fb_request,output logic [15:0] fb_addr,
- output logic ps_en,ps_incdec,input wire ps_done
+ output logic ps_en,ps_incdec,input wire ps_done,
+ output logic paged=0,output logic [25:0]rom_size=0,
+ output logic [31:0]data_first=0,data_end=0,
+ output logic sd_init_req=0,sd_host_req=0,output logic [31:0]sd_host_lba=0,
+ input wire sd_ready,sd_busy,sd_done,sd_error,sdhc,sd_valid,input wire [7:0]sd_data,
+ input wire [31:0]cache_hits,cache_misses,input wire cache_paused
 );
  localparam RX=0,EXEC=1,READ0=2,READ1=3,BYTE=4,MEM=5,WAITMEM=6,
    REPLY=7,LEN1=8,HEADER=9,BODY=10,COMMIT=11,READMEM=12,WAITREAD=13,
-   SCREEN=14,SCREENWAIT=15,PHASE=16,STORE=17,BODYWAIT=18,SCREENHIGH=19,INITRAM=20,WAITINIT=21;
+   SCREEN=14,SCREENWAIT=15,PHASE=16,STORE=17,BODYWAIT=18,SCREENHIGH=19,INITRAM=20,WAITINIT=21,
+   SDINIT=22,SDREAD=23;
  logic [4:0] state=RX;
  (* ram_style="block" *) logic [7:0] packet[0:2047];
  (* ram_style="block" *) logic [7:0] body[0:2047];
@@ -46,6 +52,7 @@ module k9gba_control #(parameter [31:0] BUILD_ID=0)(
    case(a)
      0:status_byte=1;1:status_byte=run?2:1;8,9:status_byte=255;
      11:status_byte=run?1:0;12:status_byte="4";13:status_byte="G";14:status_byte="B";15:status_byte="A";
+     16:status_byte={7'd0,sd_ready};17:status_byte={7'd0,sdhc};
      20:status_byte=phase[7:0];21:status_byte=phase[15:8];
      22:status_byte=joy[7:0];23:status_byte={4'd0,joy[11:8]};
      26:status_byte=good[7:0];27:status_byte=good[15:8];28:status_byte=bad[7:0];29:status_byte=bad[15:8];
@@ -58,11 +65,15 @@ module k9gba_control #(parameter [31:0] BUILD_ID=0)(
      60,61,62,63:status_byte=snap_tx>>((a-60)*8);
      64,65,66,67:status_byte=offset>>((a-64)*8);
      68:status_byte={7'd0,fault};
+     69:status_byte={7'd0,paged};70:status_byte={7'd0,cache_paused};71:status_byte=1;
+     72,73,74,75:status_byte=cache_hits>>((a-72)*8);
+     76,77,78,79:status_byte=cache_misses>>((a-76)*8);
+     80,81,82,83:status_byte=rom_size>>((a-80)*8);
    endcase
  end
  endfunction
  always @(posedge clk) begin
-   tx_wr_en<=0;tx_commit<=0;ps_en<=0;fb_request<=0;
+   tx_wr_en<=0;tx_commit<=0;ps_en<=0;fb_request<=0;sd_init_req<=0;sd_host_req<=0;
    if(second==66_666_666) begin second<=0;uptime<=uptime+1;end else second<=second+1;
    if(pad_age==33_333_333) joy<=0;else pad_age<=pad_age+1;
    if(rst) begin state<=RX;plen<=0;run<=0;joy<=0;offset<=0;good<=0;bad<=0;end
@@ -89,7 +100,7 @@ module k9gba_control #(parameter [31:0] BUILD_ID=0)(
          2:begin joy<=arg0[11:0];pad_age<=0;state<=RX;end
          32:begin
            if(arg0==0||arg0>32'h780000||mem_busy||arg1>4)reply(2,0);
-           else begin run<=0;offset<=0;total<=arg0;backup_type<=arg1[2:0];
+           else begin run<=0;offset<=0;total<=arg0;rom_size<=arg0[25:0];paged<=0;backup_type<=arg1[2:0];
              host_addr<=21'h1e0000;host_write<=1;host_wdata<=0;host_strb<=15;state<=INITRAM;end
          end
          33:begin
@@ -98,11 +109,30 @@ module k9gba_control #(parameter [31:0] BUILD_ID=0)(
            else begin ptr<=16;count<=arg1[10:0];byte_lane<=0;word_buf<=0;state<=READ0;end
          end
          34:begin
-           if(offset!=total||fault)reply(1,0);
+           if(offset!=total||fault||(paged&&(!sd_ready||data_first==0||data_end<=data_first)))reply(1,0);
            else begin run<=1;response_arg<=1;reply(0,8);end
          end
          48:begin run<=!arg0[0];reply(0,0);end
          50:begin run<=0;reply(0,0);end
+         16:begin
+           if(run||sd_busy)reply(2,0);
+           else begin sd_init_req<=1;state<=SDINIT;end
+         end
+         17:begin
+           if(run||!sd_ready||sd_busy)reply(2,0);
+           else begin sd_host_lba<=arg0;sd_host_req<=1;idx<=4;response_arg<=arg0;reply_kind<=2;state<=SDREAD;end
+         end
+         115:begin
+           if(run||arg0<192||arg0>32'h2000000||arg0[1:0]!=0||arg1>4||!sd_ready||sd_busy)reply(2,0);
+           else begin paged<=1;rom_size<=arg0[25:0];offset<=0;
+             total<=((arg0+511)>>9)<<2;backup_type<=arg1[2:0];data_first<=0;data_end<=0;
+             host_addr<=21'h1e0000;host_write<=1;host_wdata<=0;host_strb<=15;state<=INITRAM;
+           end
+         end
+         116:begin
+           if(run||!paged||arg0==0||arg1<=arg0)reply(2,0);
+           else begin data_first<=arg0;data_end<=arg1;reply(0,0);end
+         end
          81:begin
            if(run)reply(2,0);
            else begin steps<=arg0[15]? -arg0[15:0]:arg0[15:0];
@@ -127,7 +157,7 @@ module k9gba_control #(parameter [31:0] BUILD_ID=0)(
      BYTE:begin
        word_buf[byte_lane*8+:8]<=rd;ptr<=ptr+1;count<=count-1;
        if(byte_lane==3||count==1)begin
-         host_addr<=offset[22:2];host_write<=1;
+         host_addr<=(paged?21'h1c0000:21'd0)+offset[22:2];host_write<=1;
          host_wdata<=word_buf|(32'(rd)<<(byte_lane*8));
          host_strb<=(5'd1<<(byte_lane+1))-1;state<=MEM;
        end else begin byte_lane<=byte_lane+1;state<=READ0;end
@@ -162,6 +192,13 @@ module k9gba_control #(parameter [31:0] BUILD_ID=0)(
      SCREENHIGH:begin
        body[idx]<=screen_word[15:8];idx<=idx+1;fb_addr<=fb_addr+1;count<=count-2;
        if(count==2)reply(0,484);else state<=SCREEN;
+     end
+     SDINIT:if(sd_done)begin reply_kind<=1;reply(sd_error?2:0,48);end
+     SDREAD:begin
+       if(sd_valid&&idx<516)begin body[idx]<=sd_data;idx<=idx+1;end
+       if(sd_done)begin
+         if(sd_error||idx!=516)reply(2,0);else reply(0,516);
+       end
      end
      PHASE:begin
        if(steps==0&&!phase_pending)begin response_arg<={16'd0,phase};reply(0,2);end

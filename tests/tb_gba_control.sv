@@ -11,7 +11,9 @@ module tb_gba_control;
  .host_valid(hv),.host_ready(1'b1),.host_write(hw),.host_addr(ha),.host_wdata(hd),
  .host_strb(hs),.host_done(done),.host_rdata(q),.mem_busy(1'b0),.fault(1'b0),
  .transactions(32'd0),.pc(28'h8000000),.frames(32'd3),.pixels(32'd4),
- .fb_data(16'h1234),.fb_valid(1'b1),.fb_request(),.fb_addr(fb),.ps_en(pe),.ps_incdec(pi),.ps_done(pe));
+ .fb_data(16'h1234),.fb_valid(1'b1),.fb_request(),.fb_addr(fb),.ps_en(pe),.ps_incdec(pi),.ps_done(pe),
+ .sd_ready(1'b1),.sd_busy(1'b0),.sd_done(1'b0),.sd_error(1'b0),.sdhc(1'b1),
+ .sd_valid(1'b0),.sd_data(8'd0),.cache_hits(32'd0),.cache_misses(32'd0),.cache_paused(1'b0));
  always @(posedge clk)begin
    done<=hv;
    if(hv&&ha<16)begin

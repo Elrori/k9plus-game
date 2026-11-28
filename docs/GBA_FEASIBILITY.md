@@ -1,7 +1,54 @@
 # K9+ GBA 可行性研究与实施门槛
 
-日期：2026-11-28。驻留实验版已实机可玩，SD分页与完整功能仍分阶段实施。
-现有 NES / GB / GBC 位流、SD 文件、Flash 槽位保持不变。
+日期：2026-11-28。驻留实验版已实机可玩，32MiB只读SD分页已通过板级数据验收。
+现有NES/GB/GBC正式位流与Flash槽未改；SD仅通过普通FAT新增隔离测试ROM，
+旧文件内容保留，未格式化、未写LBA0或使用分区前空隙。
+
+### 最新：SD缓存实机验收（2026-11-28 15:01）
+
+- 独立固件`6b0a0002`，bit SHA256 `3dd83ca5cbdda1cdff5319f653d52bd7a4ba00fc81374ceb636828ea7ad44413`；
+  setup/hold +1.298/+0.033ns，21090 LUT、64.5 BRAM tiles、24 DSP，0 errors/critical。
+  manifest校验通过；IWRAM8/EEPROM2 RAMB硬检查仍通过。未写板载Flash。
+- 4MiB direct-mapped cache、8192×512B，数据在SDRAM`0..0x3fffff`；每ROM扇区
+  一个32bit真实LBA，映射表在`0x700000`，最大256KiB覆盖32MiB。EWRAM256KiB
+  位于`0x780000`，backup128KiB位于`0x7c0000`，均不换出到SD。
+- Host只读解析FAT、验证GBA头/尺寸、完整读取文件并计算散列，上传并全读回映射表，
+  同时限制合法FAT数据区范围。运行时FPGA自主CMD17，完整收完512B且128word写ACK
+  后才发布tag。LBA0、映射越界/非法映射被拒绝，硬件SD写请求恒0，无raw交换区。
+- cache miss同步暂停CPU、GPU、DMA、APU和timer的两个核心时钟；SDRAM刷新、bridge、
+  SD、网络和HDMI扫描常开。先恢复时钟再交付CPU响应；停止后独立排空物理事务。
+- 原创32MiB诊断ROM复制测试代码到IWRAM，以8191奇数步长遍历所有ROM扇区；
+  前4KiB为代码/头，其余65528扇区分别校验偏移0/256/508的word，共196584次
+  比较零错，含`0x09fffffc`，65529次miss，约33.735秒。**这是全地址范围采样，
+  不是32MiB逐字节全读**。16次检测到paused后停止/重启全部通过，无fault。
+  证据`build/gba/board_cache/{result.json,pass.png}`与`board_cache.log`。
+- Mario4MiB、中文Emerald32MiB从SD启动，后者已见开场、中文对话、新游戏选择与
+  介绍剧情，尚未完成全流程兼容性/可控制地图验证。Mario30秒采样PPU58.8667帧/秒、
+  miss14.3667/s；该PPU速率不证明CPU原速、音频连续或全场景性能。
+- 真实Tk/worker/UDP连接、只读SD列表、加载Mario、Q/E=L/R、失焦释放、停止/重新开始/
+  复位循环通过。NES固件下`.gba`目录导入、逐字节验证、GUI列表、隔离文件删除通过；
+  保护176352个原有文件数据扇区，MBR与原文件清单不变。鼠标操作/外观因Windows
+  锁屏未能完成，不把程序级验收写作点击验收。桌面已留打开但未连接的游戏中心。
+- 平台66checks、host12项、GBA文件管理6项、probe8项、GUI离线通过；旧NES/GB
+  FAT/native/缺目录/空目录/512上限/坏链等系统仿真全PASS。未重做NES/GB全量实现。
+
+复现（会停止当前游戏；准备脚本只新增测试文件，拒绝同名不同内容）：
+
+```powershell
+python scripts/build_gba_cache_demo.py
+# 先用 scripts/boot_existing_flash.tcl 进入原NES固件
+python tests/board_gba_prepare_sd.py build/gba/cache_demo/cache32.gba --name "K9 Cache32 Diagnostic.gba"
+# 经 scripts/program_gba_jtag.tcl 只做易失下载
+python tests/board_gba_cache.py
+python tests/board_gba_gui.py
+python tests/test_gba_manager.py
+```
+
+SD保留三个普通测试文件：`K9 GBA Test Mario.gba`、`K9 GBA Test Emerald.gba`、
+`K9 Cache32 Diagnostic.gba`。逐扇区写前journal和验证记录在`build/gba/sd_prepare/`；
+管理验收临时文件已删除，journal在`build/gba/manager_test.before.bin`。
+游戏运行仍不写SD。不能凭这些结果宣布持久存档、RTC、声音、特殊卡带/联机、
+全部商业游戏或原速兼容完成。下一阶段优先实现带备份/校验的持久存档，再接正式菜单。
 
 ### 最新实机结论（2026-11-28 13:57）
 

@@ -50,6 +50,7 @@ class BoardWorker(threading.Thread):
         self.joy = 0
         self.pad_active = False
         self.gba_mode = False
+        self.gba_indices = set()
 
     def set_pad(self, joy, active):
         with self.lock:
@@ -66,9 +67,10 @@ class BoardWorker(threading.Thread):
         _, raw = self.board.request(k.CMD_PING)
         status = k.Status.parse(raw)
         self.gba_mode = raw[12:16] == b'4GBA'
+        self.gba_indices.clear()
         self.events.put(("firmware", self.gba_mode))
         if self.gba_mode:
-            self.events.put(("library", ([], "GBA 驻留模式：加载本地 .gba（≤7.5 MiB）；不读写 SD / 板载 Flash")))
+            self.events.put(("library", ([], "GBA：本地≤7.5 MiB；SD /rom 只读缓存≤32 MiB（需新版固件）；存档未持久化")))
             self.events.put(("status", status))
             return
         games = []
@@ -79,6 +81,9 @@ class BoardWorker(threading.Thread):
                        pathlib.Path(e.name).suffix.lower() in (".nes", ".gb", ".gbc")]
             for index, entry in enumerate(entries[:512]):
                 games.append((index, entry.name, pathlib.Path(entry.name).suffix[1:].upper(), entry.size))
+            gba_entries=[e for e in vol.entries(directory) if not e.is_dir and e.name.lower().endswith('.gba')]
+            games.extend((512+n,e.name,'GBA',e.size) for n,e in enumerate(gba_entries))
+            self.gba_indices.update(512+n for n in range(len(gba_entries)))
             mode = "原始文件 /rom"
         elif status.lib_valid:
             base = struct.unpack_from("<I", raw, 40)[0]
@@ -133,8 +138,15 @@ class BoardWorker(threading.Thread):
             import gba
             gba.load(self.board, pathlib.Path(data), verify=True)
             self.events.put(("play", None))
+        elif action == "gba_sd_list":
+            import gba
+            self.events.put(("gba_sd_games",gba.sd_games(self.board)))
+        elif action == "gba_sd_load":
+            import gba
+            gba.load_sd(self.board,data)
+            self.events.put(("play",None))
         elif self.gba_mode and action in ("upload", "delete", "start", "settings"):
-            raise k.K9Error("GBA 实验固件不访问 SD，请切回 NES / GB 固件后管理卡内游戏")
+            raise k.K9Error("GBA 实验固件仅只读访问 SD，请切回 NES / GB 固件后增删卡内游戏")
         elif action == "upload":
             paths, replace, verify = data
             args = SimpleNamespace(roms=paths, replace=replace, verify=verify, raw=False, legacy=False)
@@ -144,6 +156,8 @@ class BoardWorker(threading.Thread):
             k.cmd_sd_delete(self.board, SimpleNamespace(names=data))
             self.refresh()
         elif action == "start":
+            if data in self.gba_indices:
+                raise k.K9Error("GBA 游戏需先通过 JTAG 切换 GBA 固件，再使用 SD 加载入口")
             self.board.send(k.CMD_SELECT, data)
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
@@ -268,6 +282,8 @@ class K9App:
         self._build()
         self.gba_button = self._button(self.pad.master, "GBA · 加载本地游戏（JTAG 固件）", self.load_gba)
         self.gba_button.pack(fill="x", pady=4)
+        self.gba_sd_button = self._button(self.pad.master, "GBA · 从 SD /rom 加载", self.load_gba_sd)
+        self.gba_sd_button.pack(fill="x", pady=4)
         self._controls()
         self.filter.trace_add("write", lambda *_: self._populate())
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -371,6 +387,8 @@ class K9App:
             for b in self.sd_buttons: b.configure(state="disabled")
         if hasattr(self, "gba_button"):
             self.gba_button.configure(state="normal" if self.connected and self.gba_mode and not disabled else "disabled")
+        if hasattr(self, "gba_sd_button"):
+            self.gba_sd_button.configure(state="normal" if self.connected and self.gba_mode and not disabled else "disabled")
         self.menu_button.configure(text="停止 GBA" if self.gba_mode else "板上菜单")
         self.resume_button.configure(text="重新开始" if self.gba_mode else "继续游戏")
         self.connect_button.configure(text="断开连接" if self.connected else "连接设备", state="disabled" if disabled else "normal")
@@ -410,12 +428,15 @@ class K9App:
             if not self.busy:
                 messagebox.showinfo("启动游戏", "请选择一个游戏，或双击游戏名称。", parent=self.root)
             return
+        if next((kind for index,_,kind,_ in self.games if index==int(selected[0])),None)=='GBA':
+            messagebox.showinfo("GBA 启动", "文件已在 SD 卡中。请先通过 JTAG 切换 GBA 固件，再点击‘从 SD /rom 加载’。",parent=self.root)
+            return
         self.submit("start", int(selected[0]))
 
     def import_files(self):
         if self.gba_mode:
             self.load_gba(); return
-        paths = filedialog.askopenfilenames(parent=self.root, title="选择游戏文件", filetypes=[("游戏 ROM", "*.nes *.gb *.gbc"), ("所有文件", "*.*")])
+        paths = filedialog.askopenfilenames(parent=self.root, title="选择游戏文件", filetypes=[("游戏 ROM", "*.nes *.gb *.gbc *.gba"), ("所有文件", "*.*")])
         if paths:
             self._upload(list(paths))
 
@@ -428,6 +449,30 @@ class K9App:
         path = filedialog.askopenfilename(parent=self.root, title="GBA ROM (resident <=7.5 MiB)",
                                          filetypes=[("GBA ROM", "*.gba")])
         if path: self.submit("gba_load", path)
+
+    def load_gba_sd(self):
+        if messagebox.askokcancel("SD GBA 游戏", "将停止当前游戏，并只读扫描 SD 卡 /rom 中的 .gba 文件。\n游戏存档仍未持久化，当前进度会丢失。", parent=self.root):
+            self.submit("gba_sd_list")
+
+    def choose_gba_sd(self, games):
+        if not games:
+            messagebox.showinfo("SD GBA 游戏", "没有找到 /rom/*.gba，请先在电脑上复制原始 GBA 文件。", parent=self.root)
+            return
+        dialog=tk.Toplevel(self.root);dialog.title("选择 SD 卡 GBA 游戏 · 只读缓存")
+        dialog.geometry("620x350");dialog.transient(self.root)
+        ttk.Label(dialog,text="运行时 FPGA 自主读取 SD；≤32 MiB，当前存档不持久化",padding=12).pack(anchor="w")
+        items=ttk.Treeview(dialog,columns=("name","size"),show="headings",selectmode="browse")
+        items.heading("name",text="游戏名称");items.heading("size",text="大小")
+        items.column("name",width=440);items.column("size",width=100)
+        for n,(name,size) in enumerate(games):items.insert("","end",iid=str(n),values=(name,f"{size/1048576:.2f} MiB"))
+        items.pack(fill="both",expand=True,padx=12)
+        def start(_=None):
+            selected=items.selection()
+            if selected:
+                name=games[int(selected[0])][0];dialog.destroy();self.submit("gba_sd_load",name)
+        items.bind("<Double-1>",start)
+        ttk.Button(dialog,text="启动所选",command=start).pack(pady=10)
+        items.selection_set("0");dialog.grab_set()
 
     def _upload(self, paths):
         if not self.native and self.games:
@@ -501,7 +546,7 @@ class K9App:
                 break
             if event == "busy":
                 self.busy = True; self.pending = False; self.progress["value"] = 0
-                self.task.set({"upload": "正在导入游戏…", "gba_load": "正在上传 GBA 并校验…", "delete": "正在删除…", "connect": "正在连接…", "start": "正在加载游戏…"}.get(value, "正在处理…"))
+                self.task.set({"upload": "正在导入游戏…", "gba_load": "正在上传 GBA 并校验…", "gba_sd_list": "正在只读扫描 SD 游戏…", "gba_sd_load": "正在校验 SD ROM 与缓存映射…", "delete": "正在删除…", "connect": "正在连接…", "start": "正在加载游戏…"}.get(value, "正在处理…"))
                 self.release_all(); self._controls()
             elif event == "idle":
                 self.busy = False; self.pending = False; self.update_pad(); self._controls()
@@ -517,7 +562,7 @@ class K9App:
                 self.mode.set(f"{len(self.games)} 个游戏 · {mode}"); self._populate()
             elif event == "status":
                 if self.gba_mode:
-                    self.info.set(f"● GBA 实验固件 · {'运行中' if value.state == 2 else '已停止 / 等待本地游戏'} · SD / 板载 Flash 不访问 · 构建 {value.build_id:08X}")
+                    self.info.set(f"● GBA 实验固件 · {'运行中' if value.state == 2 else '已停止 / 等待游戏'} · SD 只读 / 板载 Flash 不访问 · 构建 {value.build_id:08X}")
                 else:
                     self.info.set(f"{'● 已连接' if self.connected else '未连接'}   ·   SD {'就绪' if value.sd_ready else '未就绪'}   ·   {value.game_count} 个游戏   ·   { {'menu':'菜单', 'game':'游戏运行中', 'loading':'加载中', 'boot':'启动中'}.get(k.STATE_NAMES.get(value.state), '?')}   ·   构建 {value.build_id:08X}")
             elif event == "progress":
@@ -533,6 +578,8 @@ class K9App:
                 messagebox.showerror("K9+ 操作失败", value, parent=self.root)
             elif event == "play":
                 self.root.after(60, self.pad.focus_set)
+            elif event == "gba_sd_games":
+                self.root.after(80,lambda games=value:self.choose_gba_sd(games))
         if self.closing and not self.worker.is_alive():
             self.root.destroy(); return
         self.root.after(40, self._events)

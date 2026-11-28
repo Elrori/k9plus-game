@@ -2,6 +2,39 @@
 
 最后更新：2026-11-28。新接手的人先读本文件，再读 README.md 和 docs/PROTOCOL.md。
 
+## 当前有效状态：GBA SD只读缓存验收通过（2026-11-28 15:01）
+
+- 用户已确认驻留版HDMI正常可玩；本阶段继续完成32MiB SD cache。当前JTAG易失
+  固件`6b0a0002`，未改NES/GB Flash。最终板上运行SD版Mario，`fault=false`。
+- bit SHA256 `3dd83ca5cbdda1cdff5319f653d52bd7a4ba00fc81374ceb636828ea7ad44413`；
+  setup/hold +1.298/+0.033ns，21090 LUT、64.5 BRAM tiles、24 DSP，manifest通过。
+  驻留回退版在`build/gba_resident_20261128/`；新版封存在`build/gba_paged_20261128/`。
+- 4MiB/512B cache+SDRAM真实LBA表，FPGA运行时自主CMD17只读；miss暂停CPU/GPU/
+  DMA/timer/APU，HDMI/SD/网络/SDRAM刷新常开。不使用SD裸区，不写LBA0。
+- 原创32MiB诊断：65528个数据扇区×3word=196584次比较零错，覆盖最高ROM word，
+  约33.735秒、65529次miss；不是逐字节全读。16次在paused时停止/重启全部通过。
+  `build/gba/board_cache/result.json`、`board_cache.log`、`pass.png`。
+- Mario4MiB与中文Emerald32MiB从SD启动；Emerald中文对话/新游戏介绍可交互，
+  尚未到可控制地图。Mario缓存模式30秒PPU58.8667fps，miss14.3667/s，无fault，
+  不能用PPU帧率推导CPU原速/声音认证。`build/gba/mario_paged_metrics.json`。
+- GUI真实Tk/worker/UDP SD列表/加载、Q/E、失焦释放、3轮停止/重启/复位通过；
+  `build/gba/gui_board_result.json`。已读computer-use技能，桌面锁屏，GetCursorPos
+  拒绝访问后截图证实锁屏，未继续操作。**鼠标布局验收未完成**；已启动未连接GUI。
+- `.gba`管理补齐：NES固件目录导入、完整验证、GUI列表、隔离测试文件删除通过；
+  保护176352原有数据扇区，MBR/原文件清单不变，journal在`build/gba/manager_test.before.bin`。
+  GBA固件只能读SD，增删需NES/GB或读卡器；GUI防止GBA虚拟索引误发NES SELECT。
+- SD新增并保留3文件：`K9 GBA Test Mario.gba`(4MiB)、`K9 GBA Test Emerald.gba`(32MiB)、
+  `K9 Cache32 Diagnostic.gba`(32MiB)。写前journal/散列在`build/gba/sd_prepare/`；
+  不覆盖旧游戏，不格式化，不借用分区前空隙。管理测试临时GBA已删除。
+- 平台66checks、host12、manager6、probe8、GUI离线、旧系统FAT/native/边界仿真全PASS；
+  manager覆盖旧库大于511的合法索引，避免GBA虚拟索引保护误伤旧库。
+  `scripts/build_gba_cache_demo.py`、`tests/board_gba_cache.py`可复现高地址诊断；
+  `tests/board_gba_gui.py`与`tests/board_gba_manager.py`为显式有状态板测，不自动跑。
+- **下一阶段**：安全持久存档（含EEPROM实际存储路径确认）、性能/音频验收，然后
+  正式HDMI GBA菜单/Flash槽自动切核；RTC/特殊外设/联机仍未支持。禁止声称完整GBA。
+
+以下13:57及更早内容为历史记录，本节优先。
+
 ## 当前有效状态：GBA 驻留实机通过（2026-11-28 13:57）
 
 - 用户已现场确认 HDMI 输出正常、实际能玩；网络截图已验证 Mario 标题、文件/模式选择、世界地图和关卡切换。用户现场确认是可玩结论的来源，不能把此前自动截图误写成已完成精确角色追踪。

@@ -16,7 +16,7 @@ set_property include_dirs $gba_probe_includes [current_fileset]
 read_verilog -sv $gba_probe_sources
 read_verilog -sv [glob [file join $nt *.sv]]
 foreach f {lfsr.v axis_gmii_rx.v axis_gmii_tx.v} {read_verilog [file join $eth $f]}
-foreach f {k9_clocks.sv k9_rgmii_rx_phy.sv rgmii_tx.sv k9_axis_register.sv k9_eth.sv} {read_verilog -sv [file join $root rtl $f]}
+foreach f {k9_clocks.sv k9_rgmii_rx_phy.sv rgmii_tx.sv k9_axis_register.sv k9_eth.sv sd_spi.sv} {read_verilog -sv [file join $root rtl $f]}
 read_verilog -sv [glob [file join $root rtl gba *.sv]]
 set fh [open [file join $root constraints k9nes.xdc]];set xdc [read $fh];close $fh
 set xdc [string range $xdc 0 [expr {[string first "# NES clock -> SDRAM controller" $xdc]-1}]]

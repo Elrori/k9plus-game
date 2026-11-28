@@ -440,12 +440,13 @@ def build_library(roms: list[pathlib.Path], label: str = "K9+ NES") -> tuple[byt
     return image, skipped
 
 
-def collect_roms(items: list[str]) -> list[pathlib.Path]:
+def collect_roms(items: list[str], include_gba: bool = False) -> list[pathlib.Path]:
     roms = []
+    extensions=(".nes", ".gb", ".gbc", ".gba") if include_gba else (".nes", ".gb", ".gbc")
     for item in items:
         path = pathlib.Path(item)
         if path.is_dir():
-            roms.extend(sorted(p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in (".nes", ".gb", ".gbc")))
+            roms.extend(sorted(p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in extensions))
         elif path.exists():
             roms.append(path)
         else:
@@ -678,9 +679,9 @@ def native_volume(k9: K9Game, create: bool = False):
 
 def cmd_sd_add(k9: K9Game, args) -> None:
     import fat32
-    paths = collect_roms(args.roms)
+    paths = collect_roms(args.roms, include_gba=True)
     if not paths:
-        raise K9Error("no .nes/.gb/.gbc files found")
+        raise K9Error("no .nes/.gb/.gbc/.gba files found")
     # Validate the complete batch before the first card write. Never silently
     # flatten two different source paths to the same destination filename.
     names = set()
@@ -688,9 +689,12 @@ def cmd_sd_add(k9: K9Game, args) -> None:
         if path.name.casefold() in names:
             raise K9Error(f"duplicate destination filename: {path.name}")
         names.add(path.name.casefold())
-        if path.suffix.lower() not in (".nes", ".gb", ".gbc"):
+        if path.suffix.lower() not in (".nes", ".gb", ".gbc", ".gba"):
             raise K9Error(f"{path.name}: unsupported file extension")
-        read_rom(path)
+        if path.suffix.lower()=='.gba':
+            import gba
+            gba.validate_rom(path.read_bytes(),0x2000000)
+        else:read_rom(path)
         if path.suffix.lower() in (".gb", ".gbc") and path.stat().st_size > 4 * 1024 * 1024:
             raise K9Error(f"{path.name}: board supports at most 4 MB GB/GBC ROMs")
     # Finish any outstanding card load, then keep the user in the menu.
@@ -742,8 +746,8 @@ def cmd_sd_delete(k9: K9Game, args) -> None:
         for name in names:
             if pathlib.PureWindowsPath(name).name != name or pathlib.PurePosixPath(name).name != name:
                 raise K9Error("provide a filename in /rom, not a path")
-            if pathlib.Path(name).suffix.lower() not in (".nes", ".gb", ".gbc"):
-                raise K9Error("only .nes/.gb/.gbc files may be deleted")
+            if pathlib.Path(name).suffix.lower() not in (".nes", ".gb", ".gbc", ".gba"):
+                raise K9Error("only .nes/.gb/.gbc/.gba files may be deleted")
             entry = vol.lookup(name, directory)
             if entry is None:
                 raise K9Error(f"{name}: not found")

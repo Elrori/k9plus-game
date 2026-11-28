@@ -1,13 +1,13 @@
 module tb_gba_resident_bridge;
  reg mclk=0,clk=0;always #30 mclk=~mclk;always #7.5 clk=~clk;
- reg rst=1,resetn=0,enabled=0,cr=0,cw=0;
+ reg rst=1,resetn=0,enabled=0,cr=0,cw=0,paused=0;
  reg [23:0]ca=0;reg [31:0]cd=0;reg [3:0]cb=15;reg [1:0]cp=1;
  wire [31:0]cq[1:3];wire ready;
  reg hv=0,hw=0;wire hr,hd;reg [20:0]ha=0;reg [31:0]hwd=0;reg [3:0]hs=15;wire [31:0]hqd;
  wire v,w;wire [20:0]a;wire [31:0]d;wire [3:0]b;
  reg rv=0;reg [31:0]q=0;wire fault;wire [31:0]transactions;
  gba_resident_bridge dut(.mclk(mclk),.resetn(resetn),.cpu_rd(cr),.cpu_wr(cw),.cpu_addr(ca),
- .cpu_wdata(cd),.cpu_be(cb),.cpu_port(cp),.cpu_rdata(cq),.cpu_ready(ready),
+ .cpu_wdata(cd),.cpu_be(cb),.cpu_port(cp),.cpu_rdata(cq),.cpu_ready(ready),.cpu_paused(paused),
  .clk(clk),.rst(rst),.enabled(enabled),.host_valid(hv),.host_ready(hr),.host_write(hw),
  .host_addr(ha),.host_wdata(hwd),.host_strb(hs),.host_done(hd),.host_rdata(hqd),
  .req_valid(v),.req_ready(1'b1),.req_write(w),.req_addr(a),.req_wdata(d),.req_strb(b),
@@ -51,6 +51,14 @@ module tb_gba_resident_bridge;
    resetn=0;enabled=0;repeat(8)@(negedge mclk);
    enabled=1;repeat(4)@(negedge mclk);resetn=1;
    access(24'h002000,21'h002000,15,2,32'h12345678);
+   // A cache miss can finish before the gated CPU clock restarts. Preserve
+   // the ready pulse until the always-on bridge sees the clock resumed.
+   expected_addr=21'h012345;
+   @(negedge mclk);ca=24'h012345;cp=1;cb=15;cr=1;paused=1;
+   @(negedge mclk);cr=0;
+   repeat(16)begin @(negedge mclk);if(ready)$fatal(1,"ready lost while CPU paused");end
+   paused=0;wait(ready);@(negedge mclk);
+   if(cq[1]!==32'h12345678)$fatal(1,"paused response corrupted");checks=checks+1;
    if(fault)$fatal(1,"unexpected fault");
    $display("GBA_RESIDENT_BRIDGE_PASS checks=%0d requests=%0d",checks,requests);$finish;
  end

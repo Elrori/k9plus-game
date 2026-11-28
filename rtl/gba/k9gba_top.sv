@@ -34,8 +34,7 @@ module k9gba_top(
  assign phase_go=phase_pulse;assign ps_done=phase_ack;
  ODDR #(.DDR_CLK_EDGE("SAME_EDGE")) sdclk(.C(sdpin),.CE(1'b1),.D1(1'b1),.D2(1'b0),
    .Q(sdram_clk),.R(1'b0),.S(1'b0));
- // Every persistent-storage output stays inactive in the bring-up firmware.
- assign sd_cs_n=1;assign sd_sck=0;assign sd_mosi=1;
+ // SD is read-only; configuration Flash remains completely inactive.
  assign flash_cs_n=1;assign flash_mosi=0;assign flash_wp_n=1;assign flash_hold_n=1;
  assign eth_mdc=0;assign eth_mdio=1'bz;
  // Preserve the K9 PHY strap/clock configuration exactly as NES/GB do.
@@ -49,6 +48,13 @@ module k9gba_top(
    .rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),.tx_din(tx_data),
    .tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.eth_activity(),.eth_clk_beat());
  wire run;wire [11:0]joy;wire [2:0]backup_type;
+ wire paged;wire [25:0]rom_size;wire [31:0]data_first,data_end;
+ wire sd_init_req,sd_host_req;wire [31:0]sd_host_lba;
+ wire sd_ready,sd_busy,sd_done,sd_error,sdhc,sd_valid;wire [7:0]sd_data;
+ wire pause_request,cache_fault,paused,core_mclk,core_fclk;
+ wire [31:0]cache_hits,cache_misses;
+ gba_clock_pause clock_pause(.mclk(clk16),.fclk(fclk),.run(run),.pause_request(pause_request),
+   .core_mclk(core_mclk),.core_fclk(core_fclk),.paused(paused));
  wire hv,hr,hw,hd;wire [20:0]ha;wire [31:0]hwd,hrd;wire [3:0]hs;
  wire busy,fault;wire [31:0]transactions,frames,pixels;
  wire [31:0]frames_sys,pixels_sys;
@@ -57,14 +63,19 @@ module k9gba_top(
  xpm_cdc_gray #(.WIDTH(32),.DEST_SYNC_FF(2)) pixels_cdc(
    .src_clk(fclk),.src_in_bin(pixels),.dest_clk(clk),.dest_out_bin(pixels_sys));
  wire [27:0]pc;wire [15:0]fb_addr,fb_data;wire fb_request,fb_valid;
- k9gba_control #(.BUILD_ID(32'h6b0a0001)) control(
+ k9gba_control #(.BUILD_ID(32'h6b0a0002)) control(
    .clk(clk),.rst(rst),.rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),
    .tx_din(tx_data),.tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.run(run),.joy(joy),.backup_type(backup_type),
    .host_valid(hv),.host_ready(hr),.host_write(hw),.host_addr(ha),.host_wdata(hwd),
-   .host_strb(hs),.host_done(hd),.host_rdata(hrd),.mem_busy(busy),.fault(fault),
+   .host_strb(hs),.host_done(hd),.host_rdata(hrd),.mem_busy(busy),.fault(fault|cache_fault),
    .transactions(transactions),.pc(pc),.frames(frames_sys),.pixels(pixels_sys),
    .fb_data(fb_data),.fb_addr(fb_addr),.fb_request(fb_request),.fb_valid(fb_valid),
-   .ps_en(ps_en),.ps_incdec(ps_incdec),.ps_done(ps_done));
+   .ps_en(ps_en),.ps_incdec(ps_incdec),.ps_done(ps_done),
+   .paged(paged),.rom_size(rom_size),.data_first(data_first),.data_end(data_end),
+   .sd_init_req(sd_init_req),.sd_host_req(sd_host_req),.sd_host_lba(sd_host_lba),
+   .sd_ready(sd_ready),.sd_busy(sd_busy),.sd_done(sd_done),.sd_error(sd_error),
+   .sdhc(sdhc),.sd_valid(sd_valid),.sd_data(sd_data),
+   .cache_hits(cache_hits),.cache_misses(cache_misses),.cache_paused(paused));
  (* ASYNC_REG="TRUE" *)logic [2:0]rs=0;
  always @(posedge clk16)rs<={rs[1:0],run&&!rst};
  logic [3:0]boot=0;always @(posedge clk16)if(!rs[2])boot<=0;else if(!(&boot))boot<=boot+1;
@@ -73,7 +84,7 @@ module k9gba_top(
  wire [7:0]px,py;wire [17:0]pixel;wire pwe,on;wire [15:0]al,ar;
  // NESTang host A is bit0; GBATang expects bit8 for A and bit0 for B.
  wire [11:0]gj={joy[11:10],1'b0,joy[0],joy[7:2],1'b0,joy[1]};
- gba_core gba(.clk16(clk16),.clk50(fclk),.resetn(rs[2]),.backup_type(backup_type),.joy_btns(gj),
+ gba_core gba(.clk16(core_mclk),.clk50(core_fclk),.resetn(rs[2]),.backup_type(backup_type),.joy_btns(gj),
    .loading(loading),.loader_do(8'd0),.loader_do_valid(1'b0),.gba_on(on),.debug_pc(pc),
    .cpu_mem_addr(ca),.cpu_mem_wdata(cwd),.cpu_mem_rdata(crd),.cpu_mem_rd(cr),.cpu_mem_wr(cw),
    .cpu_mem_be(cb),.cpu_mem_ready(ready),.backup_written(1'b0),.cpu_mem_port(cp),
@@ -82,16 +93,29 @@ module k9gba_top(
    .pixel_out_x(px),.pixel_out_y(py),.pixel_out_data(pixel),.pixel_out_we(pwe),
    .sound_out_left(al),.sound_out_right(ar));
  wire av,aq,aw,rv,re,backend_fault;wire [20:0]aa;wire [31:0]ad,rd;wire [3:0]abe;
- gba_resident_bridge bridge(.mclk(clk16),.resetn(rs[2]),.cpu_rd(cr),.cpu_wr(cw),
+ wire req_rom;wire [24:0]req_rom_addr;
+ gba_resident_bridge bridge(.mclk(clk16),.resetn(rs[2]),.cpu_rd(cr),.cpu_wr(cw),.cpu_paused(paused),
    .cpu_addr(ca),.cpu_wdata(cwd),.cpu_be(cb),.cpu_port(cp),.cpu_rdata(crd),.cpu_ready(ready),
    .clk(clk),.rst(rst),.enabled(run),.host_valid(hv),.host_ready(hr),.host_write(hw),
    .host_addr(ha),.host_wdata(hwd),.host_strb(hs),.host_done(hd),.host_rdata(hrd),
    .req_valid(av),.req_ready(aq),.req_write(aw),.req_addr(aa),.req_wdata(ad),.req_strb(abe),
-   .rsp_valid(rv),.rsp_rdata(rd),.rsp_error(re),.fault(fault),.transactions(transactions));
+   .rsp_valid(rv),.rsp_rdata(rd),.rsp_error(re),.fault(fault),.transactions(transactions),
+   .req_rom(req_rom),.req_rom_addr(req_rom_addr));
+ wire pv,pq,pw,prv,pre;wire [20:0]pa;wire [31:0]pd,prd;wire [3:0]ps;
+ gba_paged_storage storage(.clk(clk),.rst(rst),.run(run),.paged(paged),
+   .rom_size(rom_size),.data_first(data_first),.data_end(data_end),
+   .req_valid(av),.req_ready(aq),.req_write(aw),.req_rom(req_rom),.req_rom_addr(req_rom_addr),
+   .req_addr(aa),.req_wdata(ad),.req_strb(abe),.rsp_valid(rv),.rsp_rdata(rd),.rsp_error(re),
+   .mem_valid(pv),.mem_ready(pq),.mem_write(pw),.mem_addr(pa),.mem_wdata(pd),.mem_strb(ps),
+   .mem_done(prv),.mem_rdata(prd),.mem_error(pre),
+   .sd_init_req(sd_init_req),.sd_host_req(sd_host_req),.sd_host_lba(sd_host_lba),
+   .sd_ready(sd_ready),.sd_busy(sd_busy),.sd_done(sd_done),.sd_error(sd_error),.sdhc(sdhc),
+   .sd_data(sd_data),.sd_valid(sd_valid),.sd_cs_n(sd_cs_n),.sd_sck(sd_sck),.sd_mosi(sd_mosi),.sd_miso(sd_miso),
+   .pause_request(pause_request),.cache_fault(cache_fault),.hits(cache_hits),.misses(cache_misses));
  wire bv,bq,bw,brv,bre;wire [20:0]ba;wire [31:0]bd,brd;wire [3:0]bs;
  gba_backup_flash backup(.clk(clk),.rst(rst),.reset_cart(!run),.backup_type(backup_type),
-   .req_valid(av),.req_ready(aq),.req_write(aw),.req_addr(aa),.req_wdata(ad),.req_strb(abe),
-   .rsp_valid(rv),.rsp_rdata(rd),.rsp_error(re),.mem_valid(bv),.mem_ready(bq),
+   .req_valid(pv),.req_ready(pq),.req_write(pw),.req_addr(pa),.req_wdata(pd),.req_strb(ps),
+   .rsp_valid(prv),.rsp_rdata(prd),.rsp_error(pre),.mem_valid(bv),.mem_ready(bq),
    .mem_write(bw),.mem_addr(ba),.mem_wdata(bd),.mem_strb(bs),
    .mem_done(brv),.mem_rdata(brd),.mem_error(bre));
  wire mv,mq,mw,mrv,merr;wire [20:0]ma;wire [31:0]md,mrd;
@@ -104,7 +128,7 @@ module k9gba_top(
    .req_addr(ma),.req_wdata(md),.rsp_valid(mrv),.rsp_rdata(mrd),.rsp_error(merr),
    .busy(busy),.refresh_count(),.SDRAM_DQ(sdram_dq),.SDRAM_A(sdram_addr),.SDRAM_BA(sdram_ba),
    .SDRAM_nRAS(sdram_ras_n),.SDRAM_nCAS(sdram_cas_n),.SDRAM_nWE(sdram_we_n));
- gba_video video(.clk(fclk),.we(pwe),.x(px),.y(py),.pixel(pixel),.sample_l(al),.sample_r(ar),
+ gba_video video(.clk(fclk),.we(pwe&&!paused),.x(px),.y(py),.pixel(pixel),.sample_l(al),.sample_r(ar),
    .running(on),.clk_pixel(pclk),.clk_pixel5(pclk5),.sys_clk(clk),
    .debug_addr(fb_addr),.debug_data(fb_data),.debug_req(fb_request),.debug_valid(fb_valid),
    .tmds_clk_p(tmds_clk_p),.tmds_clk_n(tmds_clk_n),.tmds_d_p(tmds_d_p),.tmds_d_n(tmds_d_n),

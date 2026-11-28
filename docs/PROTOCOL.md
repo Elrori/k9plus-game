@@ -115,6 +115,52 @@ BIST 和 MEM_READ 期间 NES 被保持在复位，结束后游戏从头开始；
 
 以太网 ROM 管理复用 SD_READ/SD_WRITE，由 PC 解析 FAT、分配簇、维护 LFN/目录/FAT，完成后发送 LIB_RELOAD。无新增破坏性格式化命令：`sd-write` / `sd-add` 默认增量原始文件，`--replace` 才覆盖同名；`sd-delete` 只删除精确指定的 ROM 文件（无通配符）。不要在管理文件时同时运行多个上位机客户端；单个 GUI 用一个工作线程/一个 socket 串行管理状态、手柄和 SD 命令。
 
+## GBA 实验固件扩展（6b0a0002）
+
+独立JTAG易失配置，PING状态块偏移12..15为ASCII `4GBA`，不得按NES mapper解释。
+`0x01`返回48B基础状态，`0x70`返回128B GBA扩展状态；地址/长度均小端。
+以下仅适用于GBA固件，不改变原NES/GB协议。
+
+| 命令 | 参数/语义 | 回包 |
+|---|---|---|
+| 0x10 SD_INIT | 停止状态，初始化卡，不扫描/修改FAT | 空；非0结果失败 |
+| 0x11 SD_READ | 停止状态，arg0=真实LBA | LBA(4)+512B |
+| 0x20 LOAD_BEGIN | 驻留ROM长度≤0x780000，arg1=backup类型；初始化EWRAM/backup | 空 |
+| 0x21 LOAD_DATA | arg0=连续偏移，arg1=本包长度≤1456；驻留写ROM，paged写LBA映射表 | 下个期望偏移(4) |
+| 0x22 LOAD_END | 检查完整上传、fault；paged还需SDready及有效bounds，随后从头运行 | 标志(4)+0(4) |
+| 0x30 MENU | arg0=1停止，arg0=0运行；不是可续玩的暂停 | 空 |
+| 0x32 RESET | 停止核心；上位机随后0x22重新开始 | 空 |
+| 0x40 FB_READ | arg0=行号0..159，RGB555原始240像素 | 行号(4)+480B |
+| 0x52 MEM_READ | 停止状态，物理SDRAM字节地址0..0x7fffff，长度4的倍数≤1024 | 地址(4)+数据 |
+| 0x70 GBA_STATUS | — | 扩展状态128B |
+| 0x73 PAGED_BEGIN | 停止且SDready，arg0=ROM字节数192..0x2000000、4B对齐，arg1=backup类型；初始化RAM | 空 |
+| 0x74 MAP_BOUNDS | 停止paged状态，arg0=FAT数据区起始LBA，arg1=分区结束LBA（不含） | 空 |
+
+backup类型：0无、1 Flash64KiB、2 Flash128KiB、3 SRAM、4 EEPROM。
+**存档仍易失，EEPROM在核心内部RAM，不应把SDRAM backup区误认为所有类型存档。**
+GBA十键沿用PAD的A/B/SELECT/START/方向定义；bit10=L、bit11=R。
+
+扩展状态：
+
+| 偏移 | 字段 |
+|---|---|
+| 48 | CPU PC(4) |
+| 52 / 56 / 60 | PPU帧数 / 像素数 / bridge事务数，各4B |
+| 64 | 上传偏移(4)：驻留ROM字节，paged映射表字节 |
+| 68 / 69 / 70 / 71 | fault / paged / 核心暂停 / 支持paged，各1B |
+| 72 / 76 / 80 | cache hit / miss计数 / ROM字节数，各4B |
+
+Host只读验证FAT簇链和文件，完整读取ROM校验头/备份签名并计算散列；
+发送0x73后，以0x21上传 `ceil(ROM字节数/512)` 个真实LBA，每项32bit，
+用0x52从SDRAM `0x700000` 全读回验证，发送0x74设置范围，最后0x22启动。
+每次停止会失效cache tag；映射表仍保留，可用0x22从头启动。驻留模式保持
+≤7.5MiB，paged模式4MiB缓存，EWRAM/backup地址分别为`0x780000/0x7c0000`。
+
+运行期FPGA自主查表、CMD17读512B完整扇区并在128word写ACK后发布tag；
+非法/零/越界LBA被拒绝。cache miss暂停整个模拟核心，网络/HDMI/SDRAM刷新
+常开。**没有SD_WRITE、Flash编程或格式化命令**；增删文件必须切回NES/GB固件
+或使用读卡器。不要混用不同核心的截图/内存/启动命令，不要并行使用多个管理socket。
+
 ## 旧 SD 游戏库格式（K9NESLIB v1）
 
 FPGA 先看 LBA 0 是否就是库头（专用卡）；否则解析 MBR（或无分区表的 FAT32 卡），
