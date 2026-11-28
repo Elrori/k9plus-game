@@ -82,5 +82,27 @@ class GbaHostTests(unittest.TestCase):
     def test_validate_32mib_paged(self):
         gba.validate_rom(self.valid()+bytes(0x2000000-192),0x2000000)
         with self.assertRaisesRegex(ValueError,'32 MiB'):gba.validate_rom(self.valid()+bytes(0x2000001-192),0x2000000)
+    def test_cli_native_launch_from_other_core(self):
+        class Board:
+            def __init__(self):self.closed=False
+            def close(self):self.closed=True
+        board=Board()
+        with patch.object(gba.k,'K9Game',return_value=board), \
+             patch.object(gba,'native_shell',return_value=True), \
+             patch.object(gba,'info',side_effect=AssertionError('GBA diagnostics before switch')), \
+             patch.object(gba,'load_sd') as launch, \
+             patch.object(sys,'argv',['gba.py','load-sd','Test.gba']):
+            gba.main()
+        launch.assert_called_once_with(board,'Test.gba')
+        self.assertTrue(board.closed)
+    def test_cli_legacy_launch_still_checks_firmware(self):
+        board=unittest.mock.Mock()
+        with patch.object(gba.k,'K9Game',return_value=board), \
+             patch.object(gba,'native_shell',return_value=False), \
+             patch.object(gba,'info',side_effect=RuntimeError('wrong firmware')), \
+             patch.object(gba,'load_sd') as launch, \
+             patch.object(sys,'argv',['gba.py','load-sd','Test.gba']):
+            with self.assertRaisesRegex(RuntimeError,'wrong firmware'):gba.main()
+        launch.assert_not_called();board.close.assert_called_once()
 
 if __name__=='__main__':unittest.main()

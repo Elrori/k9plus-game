@@ -26,6 +26,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "xvlog failed" }
     & (Join-Path $VivadoBin "xelab.bat") --relax tb_system -s tb_system_sim -timescale 1ns/1ps
     if ($LASTEXITCODE -ne 0) { throw "xelab failed" }
+    & (Join-Path $VivadoBin "xelab.bat") --relax tb_gba_shell -s gba_shell -timescale 1ns/1ps
+    if ($LASTEXITCODE -ne 0) { throw "GBA shell elaboration failed" }
+    $shellLog = (& (Join-Path $VivadoBin "xsim.bat") gba_shell -runall --testplusarg native 2>&1 | Out-String)
+    $shellLog | Write-Host
+    if ($shellLog -notmatch 'TB_GBA_SHELL_PASS' -or $shellLog -match '(?im)^\s*(Fatal:|ERROR:)') {throw "GBA shell failed"}
     & (Join-Path $VivadoBin "xsim.bat") tb_system_sim -runall
     if ($LASTEXITCODE -ne 0) { throw "xsim failed" }
     & (Join-Path $VivadoBin "xsim.bat") tb_system_sim -runall --testplusarg fat

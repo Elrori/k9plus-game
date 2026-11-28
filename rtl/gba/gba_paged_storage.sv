@@ -11,6 +11,7 @@ module gba_paged_storage #(parameter CACHE_LINES=8192)(
  output wire [20:0]mem_addr,output wire [31:0]mem_wdata,output wire [3:0]mem_strb,
  input wire mem_done,input wire [31:0]mem_rdata,input wire mem_error,
  input wire sd_init_req,sd_host_req,input wire [31:0]sd_host_lba,
+ input wire maintenance,sd_host_write,input wire [7:0]sd_host_wdata,output wire [8:0]sd_host_waddr,
  output wire sd_ready,sd_busy,sd_done,sd_error,sdhc,
  output wire [7:0]sd_data,output wire sd_valid,
  output wire sd_cs_n,sd_sck,sd_mosi,input wire sd_miso,
@@ -81,10 +82,10 @@ module gba_paged_storage #(parameter CACHE_LINES=8192)(
  assign sd_stream_error=card_error||state==MAP_ERROR;
  sd_spi #(.SLOW_HALF(84),.FAST_HALF(2)) card(
    .clk(clk),.rst(rst),.sd_cs_n(sd_cs_n),.sd_sck(sd_sck),.sd_mosi(sd_mosi),.sd_miso(sd_miso),
-   .init_req(sd_init_req&&!run),.rd_req(card_read||(sd_host_req&&!run)),
-   .wr_req(1'b0),.lba(run?lba_q:sd_host_lba),
+   .init_req(sd_init_req&&(!run||maintenance)),.rd_req(card_read||(sd_host_req&&(!run||maintenance))),
+   .wr_req(sd_host_write&&(!run||maintenance)&&sd_host_lba!=0),.lba(card_read||state==CARD_WAIT?lba_q:sd_host_lba),
    .ready(card_ready),.busy(card_busy),.done(card_done),.err(card_error),.err_code(),.sdhc(sdhc),
-   .rd_data(sd_data),.rd_valid(card_valid),.wr_addr(),.wr_data(8'hff));
+   .rd_data(sd_data),.rd_valid(card_valid),.wr_addr(sd_host_waddr),.wr_data(sd_host_wdata));
  assign sd_ready=card_ready;assign sd_busy=card_busy;
  assign sd_done=card_done;assign sd_error=card_error;assign sd_valid=card_valid;
  wire map_valid=state==MAP_REQ;

@@ -17,6 +17,7 @@ module k9_system #(
     parameter logic [7:0]  CORE_TYPE = 8'd1,          // 1 NES (2/3 GB/GBC core)
     parameter logic [23:0] SLOT_GB = 24'h40_0000,     // flash address of the GB/GBC core
     parameter logic [23:0] SLOT_NES = 24'h00_0000,
+    parameter logic [23:0] SLOT_GBA = 24'h80_0000,
     parameter int          MAX_ROM_BYTES = 1_200_000
 ) (
     input  wire        clk,
@@ -108,7 +109,20 @@ module k9_system #(
     output logic [31:0] icap_word,
     output logic [4:0] icap_n,
 
-    output logic [1:0] led
+    output logic [1:0] led,
+    // Optional native loader takeover (unused by the NES and GB shells).
+    output wire ext_load_req, input wire ext_load_done,ext_load_error,
+    output wire [31:0] ext_rom_cluster,ext_rom_size,ext_fat_lba,ext_fat_size,
+    output wire [31:0] ext_data_lba,ext_data_end,ext_rom_dir,ext_last_cluster,
+    output wire [7:0] ext_spc,ext_nfats,
+    input wire ext_running,
+    output wire ext_command,output wire [7:0] ext_cmd,
+    output wire [31:0] ext_arg0,ext_arg1,output wire [10:0] ext_payload_len,
+    input wire [10:0] ext_packet_addr,output wire [7:0] ext_packet_data,
+    input wire ext_reply_done,input wire [7:0] ext_reply_code,
+    input wire [10:0] ext_reply_len,output wire [10:0] ext_reply_addr,
+    input wire [7:0] ext_reply_data,input wire ext_busy,ext_failed,
+    output wire ext_flush_req, input wire ext_flush_done,output wire ext_reset
 );
     localparam int PAGE = 22;
     localparam int LIST_ROW = 3;
@@ -135,27 +149,28 @@ module k9_system #(
     // ------------------------------------------------------------------
     // Memories
     // ------------------------------------------------------------------
-    (* rom_style = "block" *) logic [7:0] msg_rom [0:2047];
+    (* rom_style = CORE_TYPE==4 ? "distributed" : "block" *) logic [7:0] msg_rom [0:2047];
     initial $readmemh(`K9_MENU_MEM, msg_rom);
     logic [10:0] msg_ra;
     logic [7:0] msg_rd;
     always_ff @(posedge clk) msg_rd <= msg_rom[msg_ra];
 
-    (* ram_style = "block" *) logic [7:0] pkt_mem [0:2047];
+    (* ram_style = CORE_TYPE==4 ? "distributed" : "block" *) logic [7:0] pkt_mem [0:2047];
     logic        pk_we;
     logic [10:0] pk_wa, pk_ra;
     logic [7:0]  pk_wd, pk_rd;
     logic        sd_wr_mode;
     logic        fl_wr_mode;
     wire  [10:0] pk_ra_eff = sd_wr_mode ? 11'd16 + sd_wr_addr :
-                             fl_wr_mode ? 11'd16 + fl_wr_idx : pk_ra;
+                             fl_wr_mode ? 11'd16 + fl_wr_idx :
+                             ext_command ? ext_packet_addr : pk_ra;
     always_ff @(posedge clk) begin
         if (pk_we) pkt_mem[pk_wa] <= pk_wd;
         pk_rd <= pkt_mem[pk_ra_eff];
     end
     assign sd_wr_data = pk_rd;
 
-    (* ram_style = "block" *) logic [7:0] sec_mem [0:511];
+    (* ram_style = CORE_TYPE==4 ? "distributed" : "block" *) logic [7:0] sec_mem [0:511];
     logic       sb_we;
     logic [8:0] sb_wa, sb_ra;
     logic [7:0] sb_wd, sb_rd;
@@ -217,14 +232,15 @@ module k9_system #(
         ST_MOVE, ST_MOVE_PAGE, ST_MOVE_HL,
         ST_OPEN_MENU,
         ST_GAME, ST_GAME_ENTRY, ST_GAME_START, ST_GAME_SECTOR, ST_GAME_NEXT,
-        ST_GAME_FINISH, ST_GAME_FAIL,
+        ST_GAME_FINISH, ST_GAME_FAIL, ST_EXT_LOAD, ST_EXT_COMMAND,ST_EXT_FLUSH,ST_EXT_GUARD,
         ST_HOLD, ST_BIST_W, ST_BIST_R, ST_BIST_DONE,
         ST_PHASE, ST_PHASE_WAIT,
         // SD read subroutine
         SR_ISSUE, SR_WAIT,
         // painter
         P_FILL, P_MSG, P_MSG_WAIT, P_NUM, P_ENTRY, P_ENTRY_READ, P_ENTRY_NAME,
-        P_ENTRY_NAME_WAIT, P_HL, P_HL_WAIT,
+        P_ENTRY_NAME_WAIT, P_HL, P_HL_WAIT, P_BCD, P_BCD_STEP,
+        N_NAME_CLEAR,N_NAME_LFN,N_NAME_SHORT,
         // render sequence
         R_START, R_STEP, S_START, S_STEP,
         // reply engine
@@ -233,6 +249,8 @@ module k9_system #(
 
     state_t state = ST_BOOT;
     state_t sr_ret, p_ret, r_ret, rp_ret;
+    logic ext_guarded=0;
+    assign ext_flush_req=CORE_TYPE==4&&(state==ST_EXT_FLUSH||state==ST_EXT_GUARD);
 
     logic [23:0] timer;
     logic [15:0] cnt;               // generic loop counter
@@ -303,12 +321,37 @@ module k9_system #(
     logic [7:0] native_file_sec;
     logic [7:0] native_entry [0:31];
     logic [5:0] native_byte;
-    logic [7:0] native_name [0:47];
+    (* ram_style="distributed" *)logic [7:0] native_name [0:47];
+    logic [5:0] native_name_i;
+    logic [8:0] native_name_base;
+    state_t native_name_ret;
+    wire [8:0] native_name_pos=native_name_base+native_name_i;
+    wire [5:0] native_name_off=native_name_i<5?1+native_name_i*2:
+        native_name_i<11?14+(native_name_i-5)*2:28+(native_name_i-11)*2;
     logic [4:0] native_lfn_next;
     logic [7:0] native_lfn_sum;
+    logic [7:0] native_short_sum;
     logic native_lfn_valid;
     logic [31:0] native_entry_cl, native_entry_size;
     logic [7:0] native_kind;
+    generate if(CORE_TYPE==4)begin:native_name_ram
+        logic name_we;logic [5:0]name_wa;logic [7:0]name_wd;
+        always_comb begin
+            name_we=0;name_wa=native_name_i;name_wd=0;
+            case(state)
+                N_NAME_CLEAR:name_we=1;
+                N_NAME_LFN:begin
+                    name_we=native_name_pos<48;name_wa=native_name_pos[5:0];
+                    name_wd=native_entry[native_name_off+1]==0 ? native_entry[native_name_off] :
+                        native_entry[native_name_off+1]==8'hff ? 0 : "?";
+                end
+                N_NAME_SHORT:begin
+                    name_we=1;name_wd=native_entry[native_name_i]==" " ? 0 : native_entry[native_name_i];
+                end
+            endcase
+        end
+        always_ff @(posedge clk)if(name_we)native_name[name_wa]<=name_wd;
+    end endgenerate
     logic [31:0] native_free_lba, native_alloc_cl;
     logic [8:0] native_free_offset;
     logic native_have_slot;
@@ -317,7 +360,6 @@ module k9_system #(
     logic [14:0] native_index_base;
     logic native_trainer;
     state_t native_fat_ret;
-    wire [31:0] source_pos = rom_size - load_left;
 
     function automatic [31:0] native_lba(input [31:0] cluster);
         return fat_data_lba + ((cluster - 32'd2) << fat_shift);
@@ -346,6 +388,7 @@ module k9_system #(
 
     // loader
     logic [31:0] rom_lba, rom_size, load_left;
+    wire [31:0] source_pos = rom_size - load_left;
     logic [31:0] load_expect;
     logic [10:0] feed_i, feed_n;
     logic [1:0]  feed_phase;
@@ -366,6 +409,17 @@ module k9_system #(
     logic        p_on;
     logic [15:0] p_idx;
     logic [19:0] p_bcd;
+    logic [15:0] bcd_input;
+    logic [35:0] bcd_shift;
+    logic [4:0] bcd_left;
+    logic [35:0] bcd_adjust,bcd_next;
+    always_comb begin
+        bcd_adjust=bcd_shift;
+        for(int digit=0;digit<5;digit++)
+            if(bcd_shift[16+4*digit+:4]>=5)
+                bcd_adjust[16+4*digit+:4]=bcd_shift[16+4*digit+:4]+4'd3;
+        bcd_next={bcd_adjust[34:0],1'b0};
+    end
     logic        p_name_end;
 
     // render
@@ -390,7 +444,7 @@ module k9_system #(
     logic [15:0] key_div;
     logic [3:0]  key_s0, key_s1, keys;
     logic [11:0] mb_prev;
-    logic [23:0] rep_timer;
+    logic [25:0] rep_timer;
     logic [24:0] hot_timer;
     logic        ev_up, ev_down, ev_left, ev_right, ev_a, ev_b, ev_menu, ev_sel;
     logic [3:0]  keys_prev;
@@ -404,8 +458,9 @@ module k9_system #(
     logic [15:0] phase;
     logic [15:0] phase_steps;
     logic        hold_nes;
+    assign ext_reset=CORE_TYPE==4&&hold_nes;
     logic [31:0] uptime;
-    logic [24:0] sec_div;
+    logic [25:0] sec_div;
 
     wire [11:0] key_joy = {2'b00, 2'b00, 2'b00, keys[2], keys[1], 2'b00, keys[0], keys[3]};
     wire [11:0] mb = joy_net1 | key_joy;
@@ -414,6 +469,16 @@ module k9_system #(
     assign joy1 = menu_on ? 12'd0 : joy_net1;
     assign joy2 = menu_on ? 12'd0 : joy_net2;
     assign nes_run = game_valid && !hold_nes && !mem_active;
+    assign ext_load_req = CORE_TYPE == 4 && state == ST_EXT_LOAD;
+    assign ext_rom_cluster=rom_lba; assign ext_rom_size=rom_size;
+    assign ext_fat_lba=native_fat_lba; assign ext_fat_size=fat_size;
+    assign ext_data_lba=fat_data_lba; assign ext_data_end=part_lba+native_total;
+    assign ext_rom_dir=native_rom_cl; assign ext_last_cluster=native_last_cl;
+    assign ext_spc=fat_spc; assign ext_nfats=fat_nfats;
+    assign ext_command=CORE_TYPE==4 && state==ST_EXT_COMMAND;
+    assign ext_cmd=cmd;assign ext_arg0=arg0;assign ext_arg1=arg1;
+    assign ext_payload_len=pk_len-16;assign ext_packet_data=pk_rd;
+    assign ext_reply_addr=rp_i;
     assign rx_rd_en = state == ST_RX && !rx_empty;
 
     // Status block (48 bytes)
@@ -432,7 +497,7 @@ module k9_system #(
             8: status_byte = game_valid ? cur_game[7:0] : 8'hff;
             9: status_byte = game_valid ? cur_game[15:8] : 8'hff;
             10: status_byte = {7'd0, lib_valid};
-            11: status_byte = {5'd0, load_error, loader_fail, loader_done};
+            11: status_byte = {5'd0, load_error | (CORE_TYPE==4 && ext_failed), loader_fail, loader_done};
             12: status_byte = mapper_flags[7:0];   13: status_byte = mapper_flags[15:8];
             14: status_byte = mapper_flags[23:16]; 15: status_byte = mapper_flags[31:24];
             16: status_byte = mapper_flags[39:32]; 17: status_byte = mapper_flags[47:40];
@@ -452,6 +517,8 @@ module k9_system #(
             42: status_byte = lib_base[23:16];  43: status_byte = lib_base[31:24];
             44: status_byte = {6'd0, native_mode, lib_in_file};
             45: status_byte = {4'd0, settings_on, scanlines, aspect};
+            46: status_byte = 8'h47;
+            47: status_byte = 8'h34;
             default: status_byte = 8'h00;
         endcase
     end
@@ -542,7 +609,7 @@ module k9_system #(
             // ----------------------------------------------------------
             // Housekeeping: uptime, keys, joypad timeout, menu events
             // ----------------------------------------------------------
-            if (sec_div == 25'(CLK_HZ - 1)) begin
+            if (sec_div == 26'(CLK_HZ - 1)) begin
                 sec_div <= 0;
                 uptime <= uptime + 1'b1;
             end else sec_div <= sec_div + 1'b1;
@@ -568,8 +635,8 @@ module k9_system #(
                 if (pressed[5]) ev_down <= 1;
                 if (pressed[6]) ev_left <= 1;
                 if (pressed[7]) ev_right <= 1;
-                if (pressed[7:4] == 0 && rep_timer == 24'(CLK_HZ / 1000 * 400)) begin
-                    rep_timer <= 24'(CLK_HZ / 1000 * (400 - 70));
+                if (pressed[7:4] == 0 && rep_timer == 26'(CLK_HZ / 1000 * 400)) begin
+                    rep_timer <= 26'(CLK_HZ / 1000 * (400 - 70));
                     if (mb[4]) ev_up <= 1;
                     if (mb[5]) ev_down <= 1;
                     if (mb[6]) ev_left <= 1;
@@ -910,7 +977,7 @@ module k9_system #(
                     if (sr_err) begin lib_valid <= 0; state <= ST_LIB_PAGES; end
                     else if (dir_ent == 16) begin dir_sec <= dir_sec + 1'b1; state <= N_READ; end
                     else begin
-                        native_byte <= 0; sb_ra <= {dir_ent[3:0], 5'd0};
+                        native_byte <= 0; native_short_sum<=0; sb_ra <= {dir_ent[3:0], 5'd0};
                         wait_cnt <= 1; state <= N_BYTE;
                     end
                 end
@@ -918,6 +985,10 @@ module k9_system #(
                     if (wait_cnt != 0) wait_cnt <= wait_cnt - 1'b1;
                     else begin
                         native_entry[native_byte] <= sb_rd;
+                        // One byte arrives at a time already. Avoid chaining
+                        // eleven dependent rotate/adds into the menu FSM.
+                        if(CORE_TYPE==4&&native_byte<11)
+                            native_short_sum<={native_short_sum[0],native_short_sum[7:1]}+sb_rd;
                         if (native_byte == 31) state <= N_PARSE;
                         else begin
                             native_byte <= native_byte + 1'b1;
@@ -932,11 +1003,12 @@ module k9_system #(
                     cluster = {4'd0, native_entry[21][3:0], native_entry[20], native_entry[27], native_entry[26]};
                     size = {native_entry[31], native_entry[30], native_entry[29], native_entry[28]};
                     kind = 0;
-                    checksum = native_checksum();
+                    checksum = CORE_TYPE==4?native_short_sum:native_checksum();
                     if (upper(native_entry[8]) == "N" && upper(native_entry[9]) == "E" && upper(native_entry[10]) == "S") kind = 1;
                     if (upper(native_entry[8]) == "G" && upper(native_entry[9]) == "B") begin
                         if (native_entry[10] == " ") kind = 2;
                         if (upper(native_entry[10]) == "C") kind = 3;
+                        if (upper(native_entry[10]) == "A") kind = 4;
                     end
                     state <= N_NEXT;
                     if (native_root && !native_have_slot &&
@@ -954,12 +1026,16 @@ module k9_system #(
                             (native_entry[0][6] || (native_lfn_valid &&
                              ordinal == native_lfn_next && native_entry[13] == native_lfn_sum))) begin
                             if (native_entry[0][6]) begin
-                                for (int i = 0; i < 48; i++) native_name[i] <= 0;
+                                if(CORE_TYPE!=4)for (int i = 0; i < 48; i++) native_name[i] <= 0;
                                 native_lfn_sum <= native_entry[13];
                             end
                             native_lfn_valid <= 1;
                             native_lfn_next <= 5'(ordinal - 1);
-                            for (int i = 0; i < 13; i++) begin
+                            if(CORE_TYPE==4)begin
+                                native_name_i<=0;native_name_base<=(ordinal-1)*13;
+                                native_name_ret<=N_NAME_LFN;
+                                state<=native_entry[0][6]?N_NAME_CLEAR:N_NAME_LFN;
+                            end else for (int i = 0; i < 13; i++) begin
                                 pos = (ordinal - 1) * 13 + i;
                                 off = i < 5 ? 1 + i * 2 : i < 11 ? 14 + (i - 5) * 2 : 28 + (i - 11) * 2;
                                 if (pos < 48) native_name[pos] <= native_entry[off + 1] == 0
@@ -982,13 +1058,27 @@ module k9_system #(
                                      size >= 16 && cluster >= 2 && cluster <= native_last_cl && game_count < NATIVE_MAX) begin
                             native_entry_cl <= cluster; native_entry_size <= size; native_kind <= kind;
                             if (!(native_lfn_valid && native_lfn_next == 0 && native_lfn_sum == checksum)) begin
-                                for (int i = 0; i < 48; i++) native_name[i] <= 0;
-                                for (int i = 0; i < 8; i++) native_name[i] <= native_entry[i] == " " ? 0 : native_entry[i];
+                                if(CORE_TYPE!=4)begin
+                                    for (int i = 0; i < 48; i++) native_name[i] <= 0;
+                                    for (int i = 0; i < 8; i++) native_name[i] <= native_entry[i] == " " ? 0 : native_entry[i];
+                                end
                             end
                             cnt <= 0;
-                            state <= N_STORE;
+                            if(CORE_TYPE==4&&!(native_lfn_valid&&native_lfn_next==0&&native_lfn_sum==checksum))begin
+                                native_name_i<=0;native_name_ret<=N_NAME_SHORT;state<=N_NAME_CLEAR;
+                            end else state <= N_STORE;
                         end
                     end
+                end
+                N_NAME_CLEAR:begin
+                    if(native_name_i==47)begin native_name_i<=0;state<=native_name_ret;end
+                    else native_name_i<=native_name_i+1'b1;
+                end
+                N_NAME_LFN:begin
+                    if(native_name_i==12)state<=N_NEXT;else native_name_i<=native_name_i+1'b1;
+                end
+                N_NAME_SHORT:begin
+                    if(native_name_i==7)state<=N_STORE;else native_name_i<=native_name_i+1'b1;
                 end
                 N_STORE: begin
                     ni_we <= 1; ni_wa <= {game_count[8:0], cnt[5:0]};
@@ -1135,6 +1225,8 @@ module k9_system #(
                     pk_len <= 0;
                     if (!rx_empty) begin
                         state <= ST_RX;
+                    end else if (CORE_TYPE==4 && ext_busy) begin
+                        // Persistence owns the SD until its verified commit.
                     end else if (menu_on && settings_on) begin
                         // settings page: item 0 aspect, item 1 scanlines
                         if (ev_up || ev_down) begin
@@ -1196,7 +1288,7 @@ module k9_system #(
                             end
                         end else if (ev_b) begin
                             ev_b <= 0;
-                            if (game_valid) menu_on <= 0;
+                            if (game_valid || (CORE_TYPE==4 && ext_running)) menu_on <= 0;
                         end
                     end else if (ev_menu) begin
                         ev_menu <= 0;
@@ -1289,7 +1381,18 @@ module k9_system #(
                     if (hdr[0] != "K" || hdr[1] != "9" || hdr[2] != "G") begin
                         rx_bad_cnt <= rx_bad_cnt + 1'b1;
                         state <= ST_IDLE;
+                    end else if(CORE_TYPE==4 && ext_running && !ext_guarded &&
+                      (cmd==CMD_SD_INIT||cmd==CMD_SD_READ||cmd==CMD_SD_WRITE||cmd==CMD_LIB_RELOAD||
+                       cmd==CMD_SELECT||cmd==CMD_RESET||cmd==CMD_REBOOT||cmd==CMD_FL_ID||
+                       cmd==CMD_FL_ERASE||cmd==CMD_FL_PROG||cmd==CMD_FL_READ||cmd==CMD_FL_UNPROT))begin
+                        menu_on<=1;state<=ST_EXT_GUARD;
+                    end else if(CORE_TYPE==4 && (cmd==8'h70 || cmd==8'h20 || cmd==8'h21 || cmd==8'h22 ||
+                                cmd==8'h73 || cmd==8'h74 || cmd==8'h75 || cmd==8'h76 || cmd==8'h77 || cmd==8'h40 || cmd==8'h52))begin
+                        state<=ST_EXT_COMMAND;
+                    end else if(CORE_TYPE==4 && ext_busy && cmd!=CMD_PING && cmd!=CMD_PAD && cmd!=CMD_MENU)begin
+                        reply(8'd2,5'd0,SRC_NONE,11'd0,ST_IDLE);
                     end else begin
+                        ext_guarded<=0;
                         case (cmd)
                             CMD_PING: reply(8'd0, 5'd0, SRC_STATUS, 11'd48, ST_IDLE);
                             CMD_PAD: begin
@@ -1357,7 +1460,7 @@ module k9_system #(
                                 if (arg0[0]) begin
                                     state <= ST_OPEN_MENU;
                                 end else begin
-                                    if (game_valid) menu_on <= 0;
+                                    if (game_valid || (CORE_TYPE==4 && ext_running)) menu_on <= 0;
                                     reply(8'd0, 5'd0, SRC_STATUS, 11'd48, ST_IDLE);
                                 end
                             end
@@ -1552,8 +1655,17 @@ module k9_system #(
                 // ------------------------------------------------------
                 ST_GAME: begin
                     p_row <= 25; p_col <= 0; p_msg <= MSG_LOADING;
-                    p_ret <= ST_GAME_ENTRY;
+                    menu_on<=1;
+                    p_ret <= CORE_TYPE==4 ? ST_EXT_FLUSH : ST_GAME_ENTRY;
                     state <= P_MSG;
+                end
+                ST_EXT_GUARD:begin
+                    if(ext_failed)reply(8'd3,5'd0,SRC_NONE,11'd0,ST_IDLE);
+                    else if(ext_flush_done)begin ext_guarded<=1;state<=ST_EXEC;end
+                end
+                ST_EXT_FLUSH:begin
+                    if(ext_failed)state<=ST_GAME_FAIL;
+                    else if(ext_flush_done)state<=ST_GAME_ENTRY;
                 end
                 ST_GAME_ENTRY: begin
                     sr_lba <= dir_lba + sel_game[15:3];
@@ -1588,8 +1700,10 @@ module k9_system #(
                         if (cnt == 12) game_type <= sb_rd;
                         if (cnt == 12) begin
                             if (sb_rd != CORE_TYPE && !(CORE_TYPE == 8'd1 && sb_rd == 8'd0) &&
-                                !(CORE_TYPE != 8'd1 && (sb_rd == 8'd2 || sb_rd == 8'd3))) begin
+                                !(CORE_TYPE == 8'd2 && (sb_rd == 8'd2 || sb_rd == 8'd3))) begin
                                 state <= ST_XCORE;            // game for another core
+                            end else if (native_mode && CORE_TYPE == 4) begin
+                                loading<=1;game_valid<=0;load_error<=0;state<=ST_EXT_LOAD;
                             end else if (native_mode && CORE_TYPE == 1) begin
                                 sr_lba <= native_lba(rom_lba); sr_to_loader <= 0;
                                 sr_ret <= N_HEADER; state <= SR_ISSUE;
@@ -1602,6 +1716,15 @@ module k9_system #(
                                 timer <= 0;
                             end
                         end
+                    end
+                end
+                ST_EXT_COMMAND: if(ext_reply_done)begin
+                    reply(ext_reply_code,0,4'd6,ext_reply_len,ST_IDLE);
+                end
+                ST_EXT_LOAD: begin
+                    if(ext_load_done)begin
+                        loading<=0;timer<=0;
+                        state<=ext_load_error?ST_GAME_FAIL:ST_GAME_FINISH;
                     end
                 end
                 ST_GAME_SECTOR: begin
@@ -1862,8 +1985,8 @@ module k9_system #(
                 // boot request on the SD card, then warm boot into the core.
                 // ------------------------------------------------------
                 ST_XCORE: begin
-                    xcore_slot <= game_type == 8'd1 ? SLOT_NES : SLOT_GB;
-                    fl_op <= 3'd1; fl_addr <= game_type == 8'd1 ? SLOT_NES : SLOT_GB; fl_len <= 10'd128;
+                    xcore_slot <= game_type == 8'd4 ? SLOT_GBA : game_type == 8'd1 ? SLOT_NES : SLOT_GB;
+                    fl_op <= 3'd1; fl_addr <= game_type == 8'd4 ? SLOT_GBA : game_type == 8'd1 ? SLOT_NES : SLOT_GB; fl_len <= 10'd128;
                     fl_to_sec <= 1; sr_idx <= 0; cache_valid <= 0;
                     fl_ret <= ST_XCORE_SCAN;
                     cnt <= 0; wait_cnt <= 0; sync_sh <= 0;
@@ -2078,6 +2201,13 @@ module k9_system #(
                     p_digits <= p_digits - 1'b1;
                     if (p_digits == 1) state <= p_ret;
                 end
+                // Share one five-digit add/shift unit in the resource-tight
+                // GBA shell instead of four fully unrolled converters.
+                P_BCD:begin bcd_shift<={20'd0,bcd_input};bcd_left<=16;state<=P_BCD_STEP;end
+                P_BCD_STEP:begin
+                    bcd_shift<=bcd_next;bcd_left<=bcd_left-1'b1;
+                    if(bcd_left==1)begin p_bcd<=bcd_next[35:16];state<=P_NUM;end
+                end
                 P_ENTRY: begin
                     // row p_row shows game p_idx: " 0001 name..."
                     if (native_mode) begin
@@ -2119,10 +2249,11 @@ module k9_system #(
                             // number, right aligned at column 4
                             p_col <= 4;
                             p_first <= 1;
-                            p_bcd <= bcd5(p_idx + 1'b1);
+                            if(CORE_TYPE==4)bcd_input<=p_idx+1'b1;
+                            else p_bcd <= bcd5(p_idx + 1'b1);
                             p_digits <= 4;
                             p_zero <= 1;
-                            state <= P_NUM;
+                            state <= CORE_TYPE==4?P_BCD:P_NUM;
                         end else begin
                             p_col <= p_col + 1'b1;
                             state <= P_ENTRY_NAME;
@@ -2187,18 +2318,24 @@ module k9_system #(
                         4: begin p_row <= 27; p_msg <= MSG_FOOTER; state <= P_MSG; end
                         5: begin
                             p_row <= 27; p_col <= 8; p_first <= 1;
-                            p_bcd <= bcd5(page_index + 1'b1); p_digits <= 3; p_zero <= 0;
-                            state <= P_NUM;
+                            if(CORE_TYPE==4)bcd_input<=page_index+1'b1;
+                            else p_bcd <= bcd5(page_index + 1'b1);
+                            p_digits <= 3; p_zero <= 0;
+                            state <= CORE_TYPE==4?P_BCD:P_NUM;
                         end
                         6: begin
                             p_row <= 27; p_col <= 12; p_first <= 1;
-                            p_bcd <= bcd5(page_total); p_digits <= 3; p_zero <= 0;
-                            state <= P_NUM;
+                            if(CORE_TYPE==4)bcd_input<=page_total;
+                            else p_bcd <= bcd5(page_total);
+                            p_digits <= 3; p_zero <= 0;
+                            state <= CORE_TYPE==4?P_BCD:P_NUM;
                         end
                         7: begin
                             p_row <= 27; p_col <= 27; p_first <= 1;
-                            p_bcd <= bcd5(game_count); p_digits <= 5; p_zero <= 0;
-                            state <= P_NUM;
+                            if(CORE_TYPE==4)bcd_input<=game_count;
+                            else p_bcd <= bcd5(game_count);
+                            p_digits <= 5; p_zero <= 0;
+                            state <= CORE_TYPE==4?P_BCD:P_NUM;
                         end
                         8: begin p_row <= 28; p_msg <= MSG_HELP1; state <= P_MSG; end
                         9: begin p_row <= 29; p_msg <= MSG_HELP2; state <= P_MSG; end
@@ -2309,6 +2446,7 @@ module k9_system #(
                     end else if (rp_src != SRC_FB || (fb_rd_valid && fb_rd_addr_q == fb_rd_addr)) begin
                         tx_wr_en <= 1;
                         case (rp_src)
+                            6: tx_din <= ext_reply_data;
                             SRC_STATUS: tx_din <= status_byte;
                             SRC_SEC: tx_din <= sb_rd;
                             SRC_TEXT: tx_din <= text_rdata;

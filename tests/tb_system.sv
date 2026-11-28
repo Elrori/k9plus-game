@@ -2,7 +2,7 @@
 
 // System-level test: k9_system + sd_spi + SD card model + NESTang GameLoader.
 // Ethernet FIFOs, text RAM, framebuffer and SDRAM debug port are modelled here.
-module tb_system;
+module tb_system #(parameter CORE=1);
     localparam int CLK_HZ = 21_484_375;
     logic clk = 0;
     always #23.273 clk = ~clk;
@@ -140,7 +140,20 @@ module tb_system;
     wire [1:0] led;
     logic [3:0] key_n = 4'hf;
 
-    k9_system #(.CLK_HZ(CLK_HZ), .BUILD_ID(32'h1234_5678)) dut (
+    logic ext_running=0, ext_flushed=0, ext_dirty=0;
+    wire ext_flush, ext_load;
+    logic ext_done=0;
+    integer flush_cycles=0;
+    always @(posedge clk)begin
+        ext_done<=ext_load;
+        if(ext_load)ext_running<=1;
+        if(ext_flush)begin
+            flush_cycles<=flush_cycles+1;
+            if(flush_cycles==80)begin ext_dirty<=0;ext_flushed<=1;end
+            if(ext_dirty&&sd_rd_req)$fatal(1,"shell touched SD before dirty flush");
+        end else begin flush_cycles<=0;ext_flushed<=0;end
+    end
+    k9_system #(.CLK_HZ(CLK_HZ), .BUILD_ID(32'h1234_5678),.CORE_TYPE(CORE)) dut (
         .clk, .rst, .key_n,
         .rx_dout, .rx_empty, .rx_rd_en,
         .tx_din, .tx_wr_en, .tx_room(1'b1), .tx_commit, .eth_activity(1'b0),
@@ -148,7 +161,7 @@ module tb_system;
         .sd_ready, .sd_busy, .sd_done, .sd_err, .sd_err_code, .sd_sdhc,
         .sd_rd_data, .sd_rd_valid, .sd_wr_addr, .sd_wr_data,
         .loading, .load_data, .load_strobe,
-        .loader_done, .loader_fail, .mapper_flags(loader_flags),
+        .loader_done(CORE==4?ext_running:loader_done), .loader_fail(CORE==4?1'b0:loader_fail), .mapper_flags(loader_flags),
         .nes_run, .menu_on, .joy1, .joy2,
         .text_addr, .text_we, .text_wdata, .text_rdata,
         .fb_rd_addr, .fb_rd_data, .fb_rd_valid, .fb_rd_addr_q,
@@ -157,7 +170,8 @@ module tb_system;
         .ps_en, .ps_incdec, .ps_done,
         .fl_go, .fl_addr, .fl_done(flash_index == 129), .fl_info(32'd0),
         .fl_rd_data, .fl_rd_valid(flash_index < 128), .iprog_go, .iprog_addr,
-        .led
+        .led,.ext_running(ext_running),.ext_busy(1'b0),.ext_failed(1'b0),
+        .ext_flush_req(ext_flush),.ext_flush_done(ext_flushed),.ext_load_req(ext_load),.ext_load_done(ext_done),.ext_load_error(1'b0)
     );
 
     // ---------------- helpers
@@ -307,6 +321,26 @@ module tb_system;
         else $fatal(1, "native test failed");
         $finish;
     endtask
+    task automatic gba_shell_tests();
+        check(dut.native_mode && dut.game_count==29,"formal GBA scans native menu");
+        // Reuse an existing record with its type changed to GBA in the model.
+        dut.native_index[26*64+60]=4;
+        send(8'h31,26);
+        wait(ext_load);wait(dut.state==dut.ST_IDLE&&!loading);#200000;
+        check(ext_running&&!menu_on&&dut.cur_game==26,$sformatf("formal GBA loader selection acknowledged run=%b menu=%b cur=%d error=%b",ext_running,menu_on,dut.cur_game,dut.load_error));
+        ext_dirty=1;
+        send(8'h30,1);wait(menu_on);wait(dut.state==dut.ST_IDLE);#100000;
+        check(menu_on&&ext_running,"ESC opens menu without resetting running cartridge");
+        send(8'h30,0);wait_reply(8'h30,r);
+        check(!menu_on&&ext_running,"resume preserves running cartridge");
+        send(8'h11,0);wait_reply(8'h11,r);
+        check(!ext_dirty&&menu_on&&ext_running,"SD management waits for verified flush");
+        ext_dirty=1;
+        send(8'h31,27);wait(iprog_go);
+        check(!ext_dirty&&iprog_addr==24'h400000,"GBA to GB waits for save before IPROG");
+        if(errors==0)$display("TB_GBA_SHELL_PASS");else $fatal(1,"GBA shell test failed");
+        $finish;
+    endtask
     initial begin
         $readmemh("net.hex", netrom);
         repeat (20) @(posedge clk);
@@ -325,6 +359,7 @@ module tb_system;
             else $fatal(1, "directory edge test failed");
             $finish;
         end
+        if(CORE==4)gba_shell_tests();
         if ($test$plusargs("native")) native_tests();
         check(sd_ready && sd_sdhc, "SD card initialised as SDHC");
         if ($test$plusargs("fat"))
@@ -501,3 +536,4 @@ module tb_system;
         $fatal(1, "global timeout");
     end
 endmodule
+module tb_gba_shell;tb_system #(.CORE(4)) test();endmodule

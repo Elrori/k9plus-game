@@ -2,20 +2,21 @@
 // Panasonic 64K / Sanyo 128K command sets: ID, byte program, 4K erase,
 // chip erase and 64K bank selection. One request / response at a time.
 module gba_backup_flash(
- input wire clk,rst,reset_cart,input wire [2:0] backup_type,
+ input wire clk,rst,reset_cart,input wire bypass,input wire [2:0] backup_type,
  input wire req_valid,output wire req_ready,input wire req_write,
  input wire [20:0] req_addr,input wire [31:0] req_wdata,input wire [3:0] req_strb,
  output logic rsp_valid=0,output logic [31:0] rsp_rdata,output logic rsp_error=0,
  output wire mem_valid,input wire mem_ready,output logic mem_write,
  output logic [20:0] mem_addr,output logic [31:0] mem_wdata,output logic [3:0] mem_strb,
- input wire mem_done,input wire [31:0] mem_rdata,input wire mem_error
+ input wire mem_done,input wire [31:0] mem_rdata,input wire mem_error,
+ output logic dirty=0,input wire dirty_clear
 );
  localparam IDLE=0,SEND=1,WAIT=2,ERASE_SEND=3,ERASE_WAIT=4,PROG_SEND=5,PROG_WAIT=6;
  logic [2:0] state=IDLE;logic [2:0] unlock=0;
  logic id_mode=0,program_byte=0,bank_pending=0,erase_armed=0,bank=0;
  logic [15:0] erase_left=0;logic [20:0] program_addr;logic [3:0] program_be;
  logic [31:0] program_data;
- wire is_flash=!reset_cart&&(backup_type==1||backup_type==2);
+ wire is_flash=!reset_cart&&!bypass&&(backup_type==1||backup_type==2);
  wire is_backup=req_addr>=21'h1f0000&&req_addr<21'h1f8000;
  wire [1:0] lane=req_strb[0]?0:req_strb[1]?1:req_strb[2]?2:3;
  wire [15:0] byte_addr={req_addr[13:0],lane};
@@ -25,6 +26,8 @@ module gba_backup_flash(
  assign mem_valid=state==SEND||state==ERASE_SEND||state==PROG_SEND;
  always @(posedge clk)begin
    rsp_valid<=0;rsp_error<=0;
+   if(dirty_clear)dirty<=0;
+   if(mem_done&&!mem_error&&mem_write&&mem_addr>=21'h1f0000&&mem_addr<21'h1f8000&&!reset_cart&&!bypass)dirty<=1;
    if(rst)begin state<=IDLE;unlock<=0;id_mode<=0;program_byte<=0;bank_pending<=0;erase_armed<=0;bank<=0;end
    else begin
      if(reset_cart)begin unlock<=0;id_mode<=0;program_byte<=0;bank_pending<=0;erase_armed<=0;bank<=0;end

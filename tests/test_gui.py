@@ -43,6 +43,8 @@ def main():
     assert k.BTN_A in fake.pads and fake.pads[-1] == 0
     root = tk.Tk(); app = K9App(root); root.update()
     assert str(app.gba_button["state"]) == "disabled"
+    assert root.bind('<Escape>'), 'ESC must work outside the pad canvas'
+    assert root.bind('<F5>'), 'F5 must work outside the pad canvas'
     assert root.winfo_width() >= 900 and app.pad.winfo_height() >= 180
     app.games = [(0, "测试.nes", "NES", 16384), (2, "Color.gbc", "GBC", 2097152)]
     app._populate(); assert len(app.tree.get_children()) == 2
@@ -55,6 +57,10 @@ def main():
     assert str(app.gba_button["state"]) == "normal"
     assert all(str(b["state"]) == "disabled" for b in app.sd_buttons)
     assert app.resume_button["text"] == "重新开始"
+    app.native_gba = True; app._controls()
+    assert app.resume_button["text"] == "继续游戏"
+    assert all(str(b["state"]) == "normal" for b in app.sd_buttons)
+    assert str(app.gba_button["state"]) == "disabled"
     app.release_all(); assert app.worker.joy == 0
     app.worker.stop.set(); app.worker.join(2); root.destroy()
     print("TEST_GUI_PASS")

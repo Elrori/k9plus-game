@@ -4,6 +4,8 @@ module gba_video(
  input wire [15:0] sample_l,sample_r,input wire running,
  input wire clk_pixel,clk_pixel5,
  input wire sys_clk,input wire debug_req,input wire [15:0] debug_addr,
+ input wire menu_on,input wire [10:0]text_addr,input wire text_we,input wire [7:0]text_wdata,
+ output logic [7:0]text_rdata,
  output logic debug_valid=0,output logic [15:0] debug_data,
  output wire tmds_clk_p,tmds_clk_n,output wire [2:0] tmds_d_p,tmds_d_n,
  output logic [31:0] frames=0,pixels=0
@@ -72,10 +74,41 @@ module gba_video(
    .dinb(16'd0),.douta(douta),.doutb(doutb),.sleep(1'b0),
    .injectsbiterra(1'b0),.injectdbiterra(1'b0),.injectsbiterrb(1'b0),.injectdbiterrb(1'b0));
  end
+ (* ram_style="block" *)logic [7:0]text_mem[0:2047];
+ initial for(integer n=0;n<2048;n=n+1)text_mem[n]=8'h20;
+ always @(posedge sys_clk)begin
+   if(text_we)text_mem[text_addr]<=text_wdata;
+   text_rdata<=text_mem[text_addr];
+ end
+ (* rom_style="block" *)logic [7:0]font[0:1023];
+`ifndef K9_FONT_MEM
+`define K9_FONT_MEM "font8x8.mem"
+`endif
+ initial $readmemh(`K9_FONT_MEM,font);
+ (* ASYNC_REG="TRUE" *)reg [1:0]menu_sync=0;
+ reg tx_in=0;reg [1:0]tx_sub=0,ty_sub=0;reg [2:0]tx_fx=0,ty_fy=0;
+ reg [5:0]tx_col=0;reg [4:0]ty_row=0;
+ reg [7:0]t_char,t_font;reg [2:0]t_fx1,t_fx2;reg t_in1,t_in2,t_hl2;
+ always @(posedge clk_pixel)begin
+   menu_sync<={menu_sync[0],menu_on};
+   if(cx==157)begin tx_in<=1;tx_sub<=0;tx_fx<=0;tx_col<=0;end
+   else if(tx_in)begin
+     if(tx_sub==2)begin tx_sub<=0;if(tx_fx==7)begin tx_fx<=0;tx_col<=tx_col+1;if(tx_col==39)tx_in<=0;end else tx_fx<=tx_fx+1;end
+     else tx_sub<=tx_sub+1;
+   end
+   if(cx==fw-1)begin
+     if(cy==fh-1)begin ty_sub<=0;ty_fy<=0;ty_row<=0;end
+     else if(ty_sub==2)begin ty_sub<=0;if(ty_fy==7)begin ty_fy<=0;ty_row<=ty_row+1;end else ty_fy<=ty_fy+1;end
+     else ty_sub<=ty_sub+1;
+   end
+   t_char<=text_mem[{ty_row,tx_col}];t_fx1<=tx_fx;t_in1<=tx_in;
+   t_font<=font[{t_char[6:0],ty_fy}];t_hl2<=t_char[7];t_fx2<=t_fx1;t_in2<=t_in1;
+ end
  always @(posedge clk_pixel)begin
    bank_q<=sy[7];
    active_q<=active;
-   rgb<=active_q?{q[14:10],q[14:12],q[9:5],q[9:7],q[4:0],q[4:2]}:24'd0;
+   if(menu_sync[1])rgb<=t_in2?(t_font[t_fx2]?(t_hl2?24'h101010:24'he8e8e8):(t_hl2?24'hf0a020:24'h101c3c)):24'd0;
+   else rgb<=active_q?{q[14:10],q[14:12],q[9:5],q[9:7],q[4:0],q[4:2]}:24'd0;
  end
  logic [9:0] ad=0;logic aclk=0;
  always @(posedge clk_pixel)if(ad==773)begin ad<=0;aclk<=!aclk;end else ad<=ad+1;

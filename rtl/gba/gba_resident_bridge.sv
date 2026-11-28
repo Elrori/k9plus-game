@@ -5,7 +5,7 @@ module gba_resident_bridge(
  input wire [25:2] cpu_addr, input wire [31:0] cpu_wdata,
  input wire [3:0] cpu_be, input wire [1:0] cpu_port,
  output logic [31:0] cpu_rdata [1:3], output logic cpu_ready,
- input wire clk,rst, input wire enabled,
+ input wire clk,rst, input wire enabled,input wire maintenance,
  input wire host_valid, output wire host_ready, input wire host_write,
  input wire [20:0] host_addr, input wire [31:0] host_wdata,
  input wire [3:0] host_strb, output logic host_done,
@@ -15,7 +15,7 @@ module gba_resident_bridge(
  output wire [3:0] req_strb,input wire rsp_valid,
  input wire [31:0] rsp_rdata,input wire rsp_error,
  output logic fault,output logic [31:0] transactions,
- output logic req_rom,output logic [24:0] req_rom_addr
+ output logic req_rom,output logic [24:0] req_rom_addr,output wire req_host,output wire quiescent
 );
  logic request_toggle=0, response_toggle=0;
  logic [23:0] ca; logic [31:0] cd; logic [3:0] cb;
@@ -25,14 +25,40 @@ module gba_resident_bridge(
  logic [31:0] response_data; logic [3:0] response_be;
  logic [1:0] response_port; logic pending=0;
  logic [31:0] expanded_data;
+ // Small CPU-clock L1: a hit avoids both CDC round trips and the packed
+ // SDRAM/cache arbitration. ROM only: EWRAM/backup writes cannot alias it.
+ // Synchronous tag/data reads infer BRAM rather than a large LUT mux.
+ (* ram_style="block" *) logic [46:0] l1 [0:511];
+ logic [511:0] l1_valid=0;
+ logic [46:0] l1_q;
+ logic [23:0] lookup_addr; logic [3:0] lookup_be;
+ logic [1:0] lookup_port; logic lookup=0;
+ logic [31:0] hit_data;
+ always @* begin
+   case(lookup_be)
+     1:hit_data={4{l1_q[7:0]}};2:hit_data={4{l1_q[15:8]}};
+     4:hit_data={4{l1_q[23:16]}};8:hit_data={4{l1_q[31:24]}};
+     3:hit_data={2{l1_q[15:0]}};12:hit_data={2{l1_q[31:16]}};
+     default:hit_data=l1_q[31:0];
+   endcase
+ end
  always @(posedge mclk) begin
-   rs <= {rs[0],response_toggle}; cpu_ready <= 0;
-   if(!resetn) begin request_toggle<=0; pending<=0;rs<=0;
+   rs <= {rs[0],response_toggle}; if(!cpu_paused)cpu_ready <= 0;
+   if(!resetn) begin request_toggle<=0; pending<=0;rs<=0;lookup<=0;l1_valid<=0;
      cpu_rdata[1]<=0;cpu_rdata[2]<=0;cpu_rdata[3]<=0;
    end else begin
-     if((cpu_rd||cpu_wr)&&!pending) begin
+     if((cpu_rd||cpu_wr)&&!pending&&!lookup&&!cpu_ready&&!cpu_paused) begin
        ca<=cpu_addr;cd<=cpu_wdata;cb<=cpu_be;cw<=cpu_wr;cp<=cpu_port;
-       request_toggle<=!request_toggle;pending<=1;
+       if(cpu_rd&&!cpu_wr&&!cpu_addr[25])begin
+         lookup<=1;lookup_addr<=cpu_addr;lookup_be<=cpu_be;lookup_port<=cpu_port;
+         l1_q<=l1[cpu_addr[10:2]];
+       end else begin request_toggle<=!request_toggle;pending<=1;end
+     end
+     if(lookup&&!cpu_paused)begin
+       lookup<=0;
+       if(l1_valid[lookup_addr[8:0]]&&l1_q[46:32]==lookup_addr[23:9])begin
+         cpu_rdata[lookup_port]<=hit_data;cpu_ready<=1;
+       end else begin request_toggle<=!request_toggle;pending<=1;end
      end
      if(pending && rs[1]==request_toggle && !cpu_paused) begin
        case(response_port)
@@ -41,10 +67,15 @@ module gba_resident_bridge(
          3:cpu_rdata[3]<=expanded_data;
        endcase
        cpu_ready<=1; pending<=0;
+       if(!cw&&!ca[23])begin
+         l1[ca[8:0]]<={ca[23:9],response_data};l1_valid[ca[8:0]]<=1;
+       end
      end
    end
  end
  logic [1:0] state=0; logic owner=0; logic seen=0;
+ assign quiescent=state==0&&qs[1]==seen;
+ assign req_host=!owner;
  always @* begin
    case(response_be)
      1:expanded_data={4{response_data[7:0]}};
@@ -57,12 +88,17 @@ module gba_resident_bridge(
    endcase
  end
  logic w;logic [20:0] addr;logic [31:0] data;logic [3:0] be;
- assign host_ready=!rst&&state==0&&!enabled&&!cpu_reset_sync[1];
+ assign host_ready=!rst&&state==0&&((!enabled&&!cpu_reset_sync[1])||(maintenance&&qs[1]==seen));
  assign req_valid=!rst&&state==1;assign req_write=w;
  assign req_addr=addr;assign req_wdata=data;assign req_strb=be;
  always @(posedge clk) begin
    qs<={qs[0],request_toggle};cpu_reset_sync<={cpu_reset_sync[0],resetn};host_done<=0;
    if(rst) begin state<=0;seen<=0;qs<=0;response_toggle<=0;fault<=0;transactions<=0;end
+   else if(enabled&&!cpu_reset_sync[1])begin
+     // Soft reset does not drop cartridge run. Reset both handshake epochs
+     // together or resetting the CPU toggle replays its previous request.
+     state<=0;seen<=0;qs<=0;response_toggle<=0;
+   end
    else if(!enabled&&owner&&state!=0)begin
      // Abandon a stopped CPU request; backend wrapper independently drains
      // its physical transaction before accepting a new host operation.

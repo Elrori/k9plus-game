@@ -125,6 +125,31 @@ class GbaManagerTests(unittest.TestCase):
         worker.execute('start', 512)
         self.assertEqual(board.sent, [(k.CMD_SELECT, 512)])
 
+    def test_formal_gui_preserves_real_gba_index(self):
+        board = MemoryBoard(); original = board.request
+        def formal(*args, **kwargs):
+            result, raw = original(*args, **kwargs)
+            data = bytearray(raw); data[46:48] = b'G4'
+            return result, bytes(data)
+        board.request = formal
+        vol = board.volume(); directory = vol.mkdir('rom')
+        for name in ('one.nes', 'middle.gba', 'two.gbc'):
+            vol.write_native(name, valid_rom(), directory)
+        events = queue.Queue(); worker = BoardWorker(events); worker.board = board
+        worker.refresh()
+        games = next(value[0] for event, value in list(events.queue) if event == 'library')
+        self.assertEqual([(i, n) for i, n, _, _ in games],
+                         [(0, 'one.nes'), (1, 'middle.gba'), (2, 'two.gbc')])
+        self.assertEqual(worker.gba_indices, set())
+
+    def test_formal_gba_resume_never_restarts_loader(self):
+        board = MemoryBoard(); calls = []
+        board.request = lambda *args, **kwargs: (calls.append(args) or (0, b''))
+        worker = BoardWorker(queue.Queue()); worker.board = board
+        worker.gba_mode = worker.native_gba = True
+        worker.execute('resume', None)
+        self.assertEqual(calls, [(k.CMD_MENU, 0)])
+
 
 if __name__ == '__main__':
     unittest.main()

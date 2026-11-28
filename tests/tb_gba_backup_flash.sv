@@ -3,7 +3,7 @@ module tb_gba_backup_flash;
  reg v=0,w=0;wire ready,rv,err;reg [20:0]a=0;reg [31:0]d=0;reg [3:0]be=1;wire [31:0]q;
  wire mv,mw;wire [20:0]ma;wire [31:0]md;wire [3:0]mb;reg done=0;reg [31:0]mq=0;
  reg [31:0]mem[0:32767];integer checks=0;
- gba_backup_flash dut(.clk(clk),.rst(rst),.reset_cart(reset_cart),.backup_type(kind),
+ gba_backup_flash dut(.clk(clk),.rst(rst),.reset_cart(reset_cart),.bypass(1'b0),.dirty_clear(1'b0),.backup_type(kind),
  .req_valid(v),.req_ready(ready),.req_write(w),.req_addr(a),.req_wdata(d),.req_strb(be),
  .rsp_valid(rv),.rsp_rdata(q),.rsp_error(err),.mem_valid(mv),.mem_ready(1'b1),
  .mem_write(mw),.mem_addr(ma),.mem_wdata(md),.mem_strb(mb),.mem_done(done),.mem_rdata(mq),.mem_error(1'b0));

@@ -115,7 +115,26 @@ BIST 和 MEM_READ 期间 NES 被保持在复位，结束后游戏从头开始；
 
 以太网 ROM 管理复用 SD_READ/SD_WRITE，由 PC 解析 FAT、分配簇、维护 LFN/目录/FAT，完成后发送 LIB_RELOAD。无新增破坏性格式化命令：`sd-write` / `sd-add` 默认增量原始文件，`--replace` 才覆盖同名；`sd-delete` 只删除精确指定的 ROM 文件（无通配符）。不要在管理文件时同时运行多个上位机客户端；单个 GUI 用一个工作线程/一个 socket 串行管理状态、手柄和 SD 命令。
 
-## GBA 实验固件扩展（6b0a0002）
+## 四系统原生菜单与GBA持久存档（6b0a0003，2026-11-28板测发布）
+
+新版NES/GB/GBA的PING状态46..47为ASCII G4，表示统一.nes/.gb/.gbc/.gba目录索引。
+SELECT直接启动或经K9BOOT.REQ切核，GBA槽0x800000。不要把G4误解成当前核心一定是GBA；
+当前GBA核心仍由状态12..15的4GBA识别。
+
+GBA菜单命令0x30/1暂停而非复位，无回复；0x30/0续玩并回复48字节基础状态。
+切换游戏、核心、SD管理或复位前先暂停并完成存档flush，失败拒绝继续破坏性操作。
+GBA文件由FPGA解析FAT簇链、校验头、计算CRC；≤7.5MiB驻留，较大使用SD分页。
+运行时cache只读SD，暂停维护窗口才允许普通FAT存档和上位机文件管理写入。
+
+0x70或0x75返回128字节扩展状态，新增84 backup类型、85 dirty、86 save_active、
+87 save_error、88..91 generation、92..95 ROM CRC32；0x76显式请求存档。
+存档命令成功回复只表示接受，完成须轮询dirty=0、active=0且error=0。
+存档是/rom/CRC32.SAV内两个带CRC的128KiB快照，不是通用模拟器raw SAV。
+细节、安全边界和验收方法见GBA_SAVE_MENU.md。
+
+下面旧实验上传命令不适用于原生菜单固件；旧位流仍由上位机向后兼容。
+
+## 旧GBA实验固件扩展（6b0a0002）
 
 独立JTAG易失配置，PING状态块偏移12..15为ASCII `4GBA`，不得按NES mapper解释。
 `0x01`返回48B基础状态，`0x70`返回128B GBA扩展状态；地址/长度均小端。

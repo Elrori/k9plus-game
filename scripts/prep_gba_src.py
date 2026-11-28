@@ -31,6 +31,8 @@ for f in list(out.glob('*.v')) + list(out.glob('*.sv')):
         t = t.replace('module gba_core_probe (', 'module gba_core (')
         t = t.replace('output gba_on,', 'output gba_on, output [27:0] debug_pc,')
         t = t.replace('input clk16, clk50, resetn,', 'input clk16, clk50, resetn, input [2:0] backup_type,')
+        t = t.replace('input eeprom_rd, eeprom_wr,', 'input eeprom_clk, input eeprom_rd, eeprom_wr,')
+        t = t.replace('.eeprom_rd(eeprom_rd)', '.eeprom_clk(eeprom_clk), .eeprom_rd(eeprom_rd)')
         t = t.replace(".clk(clk16), .resetn(resetn), .ce(1'b1),", ".clk(clk16), .resetn(resetn), .ce(1'b1), .backup_type(backup_type),")
         t = t.replace('wire [proc_buswidth-1:0] gb_bus_dout;',
                       'wire [proc_buswidth-1:0] gb_bus_dout;\nassign debug_pc = rom_addr;')
@@ -69,6 +71,30 @@ for f in list(out.glob('*.v')) + list(out.glob('*.sv')):
         t = t.replace('reg  [31:0] rdata_iwram;', 'wire [31:0] rdata_iwram;')
         t = t.replace('input              clk,', 'input              clk,')
         t = t.replace('module gba_memory (', 'module gba_memory (input wire [2:0] backup_type,')
+        t = t.replace('module gba_memory (', 'module gba_memory (input wire eeprom_clk,')
+        t = t.replace('.rv_rd(eeprom_rd)', '.rv_clk(eeprom_clk), .rv_rd(eeprom_rd)')
+        dirty_start=t.index('// cartram_dirty')
+        dirty_end=t.index('//////////////////////////////////////////////',dirty_start)
+        t=t[:dirty_start]+'''// EEPROM completion crosses to the always-on save clock as a toggle.
+reg k9_ee_toggle=0;
+always @(posedge clk)begin
+    if(!resetn)k9_ee_toggle<=0;
+    else if(eeprom_written)k9_ee_toggle<=!k9_ee_toggle;
+end
+(* ASYNC_REG="TRUE" *)reg [1:0]k9_ee_sync=0;
+reg k9_ee_seen=0;
+always @(posedge eeprom_clk)begin
+    k9_ee_sync<={k9_ee_sync[0],k9_ee_toggle};
+    if(!resetn)begin cartram_dirty<=0;k9_ee_seen<=0;k9_ee_sync<=0;end
+    else begin
+        if(cartram_dirty_clear)cartram_dirty<=0;
+        if(k9_ee_sync[1]!=k9_ee_seen)begin
+            k9_ee_seen<=k9_ee_sync[1];cartram_dirty<=1;
+        end
+    end
+end
+
+'''+t[dirty_end:]
         old = 'port = 0; addr = 0; wdata = 0; be = 0; wr = 0;'
         assert old in t
         t = t.replace(old, old + '''
@@ -107,6 +133,11 @@ for f in list(out.glob('*.v')) + list(out.glob('*.sv')):
         t = t.replace('if (mclk & ~mclk_r)', 'if (k9_mclk_sync & ~mclk_r)')
         t = t.replace('if (mclk & !mclk_r)', 'if (k9_mclk_sync & !mclk_r)')
     if f.name == 'memory_gba_eeprom.sv':
+        t = t.replace('input rv_rd,', 'input rv_clk, input rv_rd,')
+        t = t.replace('.clkb(clk)', '.clkb(rv_clk)')
+        # Initialize the physical RAM at FPGA configuration. Resetting a game
+        # resets its serial command FSM, never destroys restored battery data.
+        t = t.replace('state <= INIT;', 'state <= IDLE; init_write <= 0; out1 <= 1;')
         t = t.replace('reg mem_dout;', 'wire mem_dout;')
         t = t.replace('wire mem_write = state == WR_DATA ? write : init_write;', 'wire mem_write;')
         t = t.replace("wire mem_din = state == WR_DATA ? din : 1'b1;", 'wire mem_din;')

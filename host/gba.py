@@ -1,4 +1,4 @@
-"""Experimental volatile GBA bring-up client. Does not write SD or Flash."""
+"""GBA diagnostics plus native-menu launch; legacy volatile firmware supported."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -20,7 +20,7 @@ def validate_rom(data, max_size=0x780000):
 def info(board):
     result, data = board.request(0x70)
     if result or len(data) != 128 or data[12:16] != b'4GBA':
-        raise k.K9Error('Not the experimental K9 GBA firmware')
+        raise k.K9Error('Not the K9 GBA firmware; select a GBA game first')
     status = k.Status.parse(data)
     return dict(build=f'{status.build_id:08x}', running=status.state == 2,
                 busy=status.sdram_busy, phase=status.phase,
@@ -33,7 +33,42 @@ def info(board):
                 paging_supported=bool(data[71]),
                 hits=struct.unpack_from('<I',data,72)[0],
                 misses=struct.unpack_from('<I',data,76)[0],
-                rom_size=struct.unpack_from('<I',data,80)[0])
+                rom_size=struct.unpack_from('<I',data,80)[0],
+                backup_type=data[84], dirty=bool(data[85]), save_active=bool(data[86]),
+                save_error=data[87], save_generation=struct.unpack_from('<I',data,88)[0],
+                rom_crc=f'{struct.unpack_from("<I",data,92)[0]:08X}')
+
+
+def native_shell(board):
+    result, raw = board.request(k.CMD_PING)
+    return not result and len(raw) >= 48 and raw[46:48] == b'G4'
+
+
+def native_start(board, filename, timeout=180):
+    """Use exactly the FPGA's real /rom ordering, including all four systems."""
+    board.send(k.CMD_MENU, 1)
+    board.lib_reload()
+    volume, directory = k.native_volume(board)
+    entries = [e for e in volume.entries(directory) if not e.is_dir and
+               not e.slot.entry[11] & 6 and e.size >= 16 and
+               Path(e.name).suffix.lower() in ('.nes', '.gb', '.gbc', '.gba')][:512]
+    index = next((i for i, entry in enumerate(entries) if entry.name.casefold() == filename.casefold()), None)
+    if index is None:
+        raise k.K9Error('ROM not found in the first 512 menu entries')
+    board.send(k.CMD_SELECT, index)
+    deadline = time.monotonic()+timeout
+    while time.monotonic() < deadline:
+        try:
+            status = board.status()
+            if status.load_error:
+                raise k.K9Error('Native loader/save failed; check GBA status')
+            if status.current_game == index and status.loader_done and status.state == 2:
+                return index
+        except k.K9Error as exc:
+            if 'no reply' not in str(exc):
+                raise
+        time.sleep(.08)
+    raise k.K9Error('Native ROM launch timed out')
 
 
 def backup_type(data):
@@ -44,6 +79,11 @@ def backup_type(data):
 def sd_games(board):
     """Explicit stop + read-only FAT enumeration, also for GUI selection."""
     import fat32
+    if native_shell(board):
+        board.send(k.CMD_MENU, 1)
+        volume, directory = k.native_volume(board)
+        return [(e.name, e.size) for e in volume.entries(directory)
+                if not e.is_dir and e.name.lower().endswith('.gba')]
     if not info(board)['paging_supported']:raise k.K9Error('This firmware has no SD paging support')
     board.request(0x30,1);time.sleep(.06)
     result,_=board.request(k.CMD_SD_INIT,timeout=5)
@@ -57,8 +97,14 @@ def sd_games(board):
 
 
 def load_sd(board, filename):
-    """Start an existing /rom FAT file; absolutely no SD/Flash writes."""
+    """Select a native /rom game; legacy experimental paging is read-only.
+
+    Native firmware may flush a save and update K9BOOT.REQ when switching cores.
+    """
     import fat32
+    if native_shell(board):
+        native_start(board, filename)
+        return
     from gba_probe import build_rom_map
     if not info(board)['paging_supported']:
         raise k.K9Error('This firmware has no SD paging support')
@@ -113,6 +159,19 @@ def read_mem(board, address, size, progress=None):
 
 
 def load(board, path, verify=True):
+    if native_shell(board):
+        from types import SimpleNamespace
+        data = path.read_bytes(); validate_rom(data, 0x2000000)
+        board.send(k.CMD_MENU, 1)
+        volume, directory = k.native_volume(board, create=True)
+        existing = volume.lookup(path.name, directory)
+        if existing is not None:
+            if volume.read_entry(existing) != data:
+                raise k.K9Error('Different same-name ROM exists on SD; use explicit replace')
+        else:
+            k.cmd_sd_add(board, SimpleNamespace(roms=[str(path)], replace=False, verify=verify))
+        native_start(board, path.name)
+        return
     data = path.read_bytes()
     validate_rom(data)
     if not 192 <= len(data) <= 0x780000:
@@ -191,18 +250,36 @@ def main():
     sp = p.add_subparsers(dest='cmd', required=True)
     sp.add_parser('status')
     lp = sp.add_parser('load'); lp.add_argument('path', type=Path);lp.add_argument('--no-verify', action='store_true')
-    sd = sp.add_parser('load-sd');sd.add_argument('filename',help='Existing .gba filename inside /rom; read-only')
+    sd = sp.add_parser('load-sd');sd.add_argument('filename',help='Existing .gba filename inside /rom')
     ss = sp.add_parser('screenshot');ss.add_argument('path', type=Path)
     pp = sp.add_parser('press');pp.add_argument('mask', type=lambda x:int(x,0));pp.add_argument('--seconds',type=float,default=0.2)
     sp.add_parser('stop')
+    sp.add_parser('resume')
+    sp.add_parser('save')
     a = p.parse_args()
     board = k.K9Game(bind=a.bind,ip=a.ip)
     try:
-        print(json.dumps(info(board),ensure_ascii=False))
+        # A native launch is valid from NES/GB as well: do not send GBA-only
+        # diagnostics before SELECT has had a chance to switch the core.
+        if a.cmd in ('load', 'load-sd') and native_shell(board):
+            print('NATIVE_MENU_LAUNCH')
+        else:
+            print(json.dumps(info(board),ensure_ascii=False))
         if a.cmd=='load':load(board,a.path,not a.no_verify)
         elif a.cmd=='load-sd':load_sd(board,a.filename)
         elif a.cmd=='screenshot':screenshot(board,a.path)
-        elif a.cmd=='stop':board.request(0x30,1)
+        elif a.cmd=='stop':board.send(0x30,1)
+        elif a.cmd=='resume':board.request(k.CMD_MENU,0)
+        elif a.cmd=='save':
+            result,_=board.request(0x76)
+            if result:raise k.K9Error('Save command refused')
+            deadline=time.monotonic()+30
+            while time.monotonic()<deadline:
+                state=info(board)
+                if state['save_error']:raise k.K9Error(f"Save failed: {state['save_error']}")
+                if not state['dirty'] and not state['save_active']:break
+                time.sleep(.1)
+            else:raise k.K9Error('Save timed out')
         elif a.cmd=='press':
             end=time.monotonic()+a.seconds
             while time.monotonic()<end:

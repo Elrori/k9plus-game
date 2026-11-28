@@ -34,8 +34,6 @@ module k9gba_top(
  assign phase_go=phase_pulse;assign ps_done=phase_ack;
  ODDR #(.DDR_CLK_EDGE("SAME_EDGE")) sdclk(.C(sdpin),.CE(1'b1),.D1(1'b1),.D2(1'b0),
    .Q(sdram_clk),.R(1'b0),.S(1'b0));
- // SD is read-only; configuration Flash remains completely inactive.
- assign flash_cs_n=1;assign flash_mosi=0;assign flash_wp_n=1;assign flash_hold_n=1;
  assign eth_mdc=0;assign eth_mdio=1'bz;
  // Preserve the K9 PHY strap/clock configuration exactly as NES/GB do.
  // Pulsing this pin after FPGA configuration drops the physical link.
@@ -48,12 +46,17 @@ module k9gba_top(
    .rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),.tx_din(tx_data),
    .tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.eth_activity(),.eth_clk_beat());
  wire run;wire [11:0]joy;wire [2:0]backup_type;
+ wire menu_on,maintenance,runtime_busy,runtime_failed,runtime_pause;
  wire paged;wire [25:0]rom_size;wire [31:0]data_first,data_end;
- wire sd_init_req,sd_host_req;wire [31:0]sd_host_lba;
+ wire sd_init_req,sd_host_req,sd_host_write;wire [31:0]sd_host_lba;
+ wire [8:0]sd_waddr;wire [7:0]sd_wdata;
  wire sd_ready,sd_busy,sd_done,sd_error,sdhc,sd_valid;wire [7:0]sd_data;
  wire pause_request,cache_fault,paused,core_mclk,core_fclk;
  wire [31:0]cache_hits,cache_misses;
- gba_clock_pause clock_pause(.mclk(clk16),.fclk(fclk),.run(run),.pause_request(pause_request),
+ // Finish the loading 1->0 handshake before an already-open menu can
+ // gate the core. Otherwise the ungated boot counter expires while the
+ // memory core never observes loading, leaving gbaon low after resume.
+ gba_clock_pause clock_pause(.mclk(clk16),.fclk(fclk),.run(run&&!ext_reset&&boot[3]),.pause_request(pause_request||runtime_pause),
    .core_mclk(core_mclk),.core_fclk(core_fclk),.paused(paused));
  wire hv,hr,hw,hd;wire [20:0]ha;wire [31:0]hwd,hrd;wire [3:0]hs;
  wire busy,fault;wire [31:0]transactions,frames,pixels;
@@ -63,21 +66,66 @@ module k9gba_top(
  xpm_cdc_gray #(.WIDTH(32),.DEST_SYNC_FF(2)) pixels_cdc(
    .src_clk(fclk),.src_in_bin(pixels),.dest_clk(clk),.dest_out_bin(pixels_sys));
  wire [27:0]pc;wire [15:0]fb_addr,fb_data;wire fb_request,fb_valid;
- k9gba_control #(.BUILD_ID(32'h6b0a0002)) control(
-   .clk(clk),.rst(rst),.rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),
-   .tx_din(tx_data),.tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.run(run),.joy(joy),.backup_type(backup_type),
-   .host_valid(hv),.host_ready(hr),.host_write(hw),.host_addr(ha),.host_wdata(hwd),
-   .host_strb(hs),.host_done(hd),.host_rdata(hrd),.mem_busy(busy),.fault(fault|cache_fault),
-   .transactions(transactions),.pc(pc),.frames(frames_sys),.pixels(pixels_sys),
-   .fb_data(fb_data),.fb_addr(fb_addr),.fb_request(fb_request),.fb_valid(fb_valid),
+ wire shell_sd_init,shell_sd_rd,shell_sd_wr;wire [31:0]shell_lba,runtime_lba;
+ wire [7:0]shell_wdata,runtime_wdata;wire runtime_rd,runtime_wr;
+ wire [10:0]text_addr;wire text_we;wire [7:0]text_wdata,text_rdata;
+ wire ext_load,ext_done,ext_error,shell_run,shell_loading;
+ wire ext_flush,ext_flushed,ext_reset,bridge_quiet;
+ wire [31:0]ext_cluster,ext_size,ext_fat,ext_fatsize,ext_dir,ext_last;
+ wire [7:0]ext_spc,ext_nfats;
+ wire ext_cmd_req,ext_reply_done;wire [7:0]ext_cmd,ext_packet_data,ext_reply_code,ext_reply_data;
+ wire [31:0]ext_arg0,ext_arg1;wire [10:0]ext_plen,ext_packet_addr,ext_reply_len,ext_reply_addr;
+ wire fl_go,fl_done,iprog_go,icap_we;wire [2:0]fl_op;wire [23:0]fl_addr,iprog_addr;
+ wire [9:0]fl_len;wire [31:0]fl_info,icap_word;wire [7:0]fl_rd,fl_idx;wire fl_valid;
+ wire [3:0]icap_idx;wire [4:0]icap_n;
+ wire ee_we,cart_dirty,flash_dirty,dirty_clear;wire [12:0]ee_addr;wire [7:0]ee_wdata,ee_rdata;
+ spi_flash flash(.clk(clk),.rst(rst),.flash_cs_n(flash_cs_n),.flash_mosi(flash_mosi),.flash_miso(flash_miso),
+   .flash_wp_n(flash_wp_n),.flash_hold_n(flash_hold_n),.op_go(fl_go),.op(fl_op),.addr(fl_addr),.rd_len(fl_len),
+   .busy(),.done(fl_done),.info(fl_info),.rd_data(fl_rd),.rd_valid(fl_valid),.wr_idx(fl_idx),.wr_data(shell_wdata));
+ k9_iprog iprog(.clk(clk),.go(iprog_go),.addr(iprog_addr),.raw_we(icap_we),.raw_idx(icap_idx),.raw_word(icap_word),.raw_n(icap_n));
+ k9_system #(.CLK_HZ(66_666_667),.BUILD_ID(32'h6b0a0003),.CORE_TYPE(4),.MAX_ROM_BYTES(33554432)) system(
+   .clk(clk),.rst(rst),.key_n(key_n),.rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),
+   .tx_din(tx_data),.tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.eth_activity(1'b0),
+   .sd_init_req(shell_sd_init),.sd_rd_req(shell_sd_rd),.sd_wr_req(shell_sd_wr),.sd_lba(shell_lba),
+   .sd_ready(sd_ready),.sd_busy(sd_busy),.sd_done(sd_done),.sd_err(sd_error),.sd_err_code(8'd1),.sd_sdhc(sdhc),
+   .sd_rd_data(sd_data),.sd_rd_valid(sd_valid),.sd_wr_addr(sd_waddr),.sd_wr_data(shell_wdata),
+   .loading(shell_loading),.load_data(),.load_strobe(),.loader_done(run),.loader_fail(ext_error),.mapper_flags(64'h41424734),
+   .nes_run(shell_run),.menu_on(menu_on),.aspect(),.scanlines(),.joy1(joy),.joy2(),
+   .text_addr(text_addr),.text_we(text_we),.text_wdata(text_wdata),.text_rdata(text_rdata),
+   .fb_rd_addr(),.fb_rd_data(6'd0),.fb_rd_valid(1'b1),.fb_rd_addr_q(16'd0),
+   .mem_active(),.mem_addr(),.mem_we(),.mem_oe(),.mem_din(),.mem_dout(8'd0),.sdram_busy(busy),
    .ps_en(ps_en),.ps_incdec(ps_incdec),.ps_done(ps_done),
-   .paged(paged),.rom_size(rom_size),.data_first(data_first),.data_end(data_end),
-   .sd_init_req(sd_init_req),.sd_host_req(sd_host_req),.sd_host_lba(sd_host_lba),
-   .sd_ready(sd_ready),.sd_busy(sd_busy),.sd_done(sd_done),.sd_error(sd_error),
-   .sdhc(sdhc),.sd_valid(sd_valid),.sd_data(sd_data),
-   .cache_hits(cache_hits),.cache_misses(cache_misses),.cache_paused(paused));
+   .fl_go(fl_go),.fl_op(fl_op),.fl_addr(fl_addr),.fl_len(fl_len),.fl_done(fl_done),.fl_info(fl_info),
+   .fl_rd_data(fl_rd),.fl_rd_valid(fl_valid),.fl_wr_idx(fl_idx),.iprog_go(iprog_go),.iprog_addr(iprog_addr),
+   .icap_we(icap_we),.icap_idx(icap_idx),.icap_word(icap_word),.icap_n(icap_n),.led(),
+   .ext_load_req(ext_load),.ext_load_done(ext_done),.ext_load_error(ext_error),
+   .ext_rom_cluster(ext_cluster),.ext_rom_size(ext_size),.ext_fat_lba(ext_fat),.ext_fat_size(ext_fatsize),
+   .ext_data_lba(data_first),.ext_data_end(data_end),.ext_rom_dir(ext_dir),.ext_last_cluster(ext_last),
+   .ext_spc(ext_spc),.ext_nfats(ext_nfats),.ext_running(run),.ext_busy(runtime_busy),.ext_failed(runtime_failed),
+   .ext_command(ext_cmd_req),.ext_cmd(ext_cmd),.ext_arg0(ext_arg0),.ext_arg1(ext_arg1),.ext_payload_len(ext_plen),
+   .ext_packet_addr(ext_packet_addr),.ext_packet_data(ext_packet_data),.ext_reply_done(ext_reply_done),
+   .ext_reply_code(ext_reply_code),.ext_reply_len(ext_reply_len),.ext_reply_addr(ext_reply_addr),.ext_reply_data(ext_reply_data),
+   .ext_flush_req(ext_flush),.ext_flush_done(ext_flushed),.ext_reset(ext_reset));
+ gba_native_runtime runtime(.clk(clk),.rst(rst),.load_req(ext_load),.menu_on(menu_on),.paused(paused),.mem_busy(busy),.fault(fault|cache_fault),
+   .quiescent(bridge_quiet),.flush_req(ext_flush),.flush_done(ext_flushed),
+   .rom_cluster(ext_cluster),.file_size(ext_size),.fat_lba(ext_fat),.fat_size(ext_fatsize),.data_lba(data_first),.data_end(data_end),
+   .rom_dir(ext_dir),.last_cluster(ext_last),.spc(ext_spc),.nfats(ext_nfats),.load_done(ext_done),.load_error(ext_error),
+   .run(run),.paged(paged),.rom_size(rom_size),.backup_type(backup_type),.pause_req(runtime_pause),.maintenance(maintenance),
+   .busy(runtime_busy),.failed(runtime_failed),.host_valid(hv),.host_ready(hr),.host_write(hw),.host_addr(ha),.host_wdata(hwd),
+   .host_strb(hs),.host_done(hd),.host_rdata(hrd),.sd_read(runtime_rd),.sd_write(runtime_wr),.sd_lba(runtime_lba),
+   .sd_ready(sd_ready),.sd_busy(sd_busy),.sd_done(sd_done),.sd_error(sd_error),.sd_valid(sd_valid),.sd_data(sd_data),
+   .sd_waddr(sd_waddr),.sd_wdata(runtime_wdata),.cmd_req(ext_cmd_req),.cmd(ext_cmd),.arg0(ext_arg0),.arg1(ext_arg1),
+   .payload_len(ext_plen),.packet_addr(ext_packet_addr),.packet_data(ext_packet_data),.reply_done(ext_reply_done),.reply_code(ext_reply_code),
+   .reply_len(ext_reply_len),.reply_addr(ext_reply_addr),.reply_data(ext_reply_data),.pc(pc),.frames(frames_sys),.pixels(pixels_sys),
+   .transactions(transactions),.hits(cache_hits),.misses(cache_misses),.fb_data(fb_data),.fb_valid(fb_valid),.fb_request(fb_request),.fb_addr(fb_addr),
+   .ee_addr(ee_addr),.ee_wdata(ee_wdata),.ee_we(ee_we),.ee_rdata(ee_rdata),.dirty(cart_dirty|flash_dirty),.dirty_clear(dirty_clear));
+ assign sd_init_req=shell_sd_init;
+ assign sd_host_req=runtime_busy?runtime_rd:shell_sd_rd;
+ assign sd_host_write=runtime_busy?runtime_wr:shell_sd_wr;
+ assign sd_host_lba=runtime_busy?runtime_lba:shell_lba;
+ assign sd_wdata=runtime_busy?runtime_wdata:shell_wdata;
  (* ASYNC_REG="TRUE" *)logic [2:0]rs=0;
- always @(posedge clk16)rs<={rs[1:0],run&&!rst};
+ always @(posedge clk16)rs<={rs[1:0],run&&!rst&&!ext_reset};
  logic [3:0]boot=0;always @(posedge clk16)if(!rs[2])boot<=0;else if(!(&boot))boot<=boot+1;
  wire [2:0]loading=rs[2]&&!boot[3]?3'd1:3'd0;
  wire [25:2]ca;wire [31:0]cwd,crd[1:3];wire cr,cw,ready;wire [3:0]cb;wire [1:0]cp;
@@ -88,19 +136,19 @@ module k9gba_top(
    .loading(loading),.loader_do(8'd0),.loader_do_valid(1'b0),.gba_on(on),.debug_pc(pc),
    .cpu_mem_addr(ca),.cpu_mem_wdata(cwd),.cpu_mem_rdata(crd),.cpu_mem_rd(cr),.cpu_mem_wr(cw),
    .cpu_mem_be(cb),.cpu_mem_ready(ready),.backup_written(1'b0),.cpu_mem_port(cp),
-   .eeprom_rd(1'b0),.eeprom_wr(1'b0),.eeprom_addr(13'd0),.eeprom_rdata(),.eeprom_wdata(8'd0),
-   .cartram_dirty_clear(1'b0),.cartram_dirty(),.config_backup_type(),
+   .eeprom_clk(clk),.eeprom_rd(1'b1),.eeprom_wr(ee_we),.eeprom_addr(ee_addr),.eeprom_rdata(ee_rdata),.eeprom_wdata(ee_wdata),
+   .cartram_dirty_clear(dirty_clear),.cartram_dirty(cart_dirty),.config_backup_type(),
    .pixel_out_x(px),.pixel_out_y(py),.pixel_out_data(pixel),.pixel_out_we(pwe),
    .sound_out_left(al),.sound_out_right(ar));
  wire av,aq,aw,rv,re,backend_fault;wire [20:0]aa;wire [31:0]ad,rd;wire [3:0]abe;
- wire req_rom;wire [24:0]req_rom_addr;
+ wire req_rom,req_host;wire [24:0]req_rom_addr;
  gba_resident_bridge bridge(.mclk(clk16),.resetn(rs[2]),.cpu_rd(cr),.cpu_wr(cw),.cpu_paused(paused),
    .cpu_addr(ca),.cpu_wdata(cwd),.cpu_be(cb),.cpu_port(cp),.cpu_rdata(crd),.cpu_ready(ready),
-   .clk(clk),.rst(rst),.enabled(run),.host_valid(hv),.host_ready(hr),.host_write(hw),
+   .clk(clk),.rst(rst),.enabled(run),.maintenance(maintenance),.host_valid(hv),.host_ready(hr),.host_write(hw),
    .host_addr(ha),.host_wdata(hwd),.host_strb(hs),.host_done(hd),.host_rdata(hrd),
    .req_valid(av),.req_ready(aq),.req_write(aw),.req_addr(aa),.req_wdata(ad),.req_strb(abe),
    .rsp_valid(rv),.rsp_rdata(rd),.rsp_error(re),.fault(fault),.transactions(transactions),
-   .req_rom(req_rom),.req_rom_addr(req_rom_addr));
+   .req_rom(req_rom),.req_rom_addr(req_rom_addr),.req_host(req_host),.quiescent(bridge_quiet));
  wire pv,pq,pw,prv,pre;wire [20:0]pa;wire [31:0]pd,prd;wire [3:0]ps;
  gba_paged_storage storage(.clk(clk),.rst(rst),.run(run),.paged(paged),
    .rom_size(rom_size),.data_first(data_first),.data_end(data_end),
@@ -109,15 +157,16 @@ module k9gba_top(
    .mem_valid(pv),.mem_ready(pq),.mem_write(pw),.mem_addr(pa),.mem_wdata(pd),.mem_strb(ps),
    .mem_done(prv),.mem_rdata(prd),.mem_error(pre),
    .sd_init_req(sd_init_req),.sd_host_req(sd_host_req),.sd_host_lba(sd_host_lba),
+   .maintenance(maintenance),.sd_host_write(sd_host_write),.sd_host_waddr(sd_waddr),.sd_host_wdata(sd_wdata),
    .sd_ready(sd_ready),.sd_busy(sd_busy),.sd_done(sd_done),.sd_error(sd_error),.sdhc(sdhc),
    .sd_data(sd_data),.sd_valid(sd_valid),.sd_cs_n(sd_cs_n),.sd_sck(sd_sck),.sd_mosi(sd_mosi),.sd_miso(sd_miso),
    .pause_request(pause_request),.cache_fault(cache_fault),.hits(cache_hits),.misses(cache_misses));
  wire bv,bq,bw,brv,bre;wire [20:0]ba;wire [31:0]bd,brd;wire [3:0]bs;
- gba_backup_flash backup(.clk(clk),.rst(rst),.reset_cart(!run),.backup_type(backup_type),
+ gba_backup_flash backup(.clk(clk),.rst(rst),.reset_cart(!run),.bypass(req_host),.backup_type(backup_type),
    .req_valid(pv),.req_ready(pq),.req_write(pw),.req_addr(pa),.req_wdata(pd),.req_strb(ps),
    .rsp_valid(prv),.rsp_rdata(prd),.rsp_error(pre),.mem_valid(bv),.mem_ready(bq),
    .mem_write(bw),.mem_addr(ba),.mem_wdata(bd),.mem_strb(bs),
-   .mem_done(brv),.mem_rdata(brd),.mem_error(bre));
+   .mem_done(brv),.mem_rdata(brd),.mem_error(bre),.dirty(flash_dirty),.dirty_clear(dirty_clear));
  wire mv,mq,mw,mrv,merr;wire [20:0]ma;wire [31:0]md,mrd;
  gba_masked_memory masked(.clk(clk),.rst(rst),.req_valid(bv),.req_ready(bq),.req_write(bw),
    .req_addr(ba),.req_wdata(bd),.req_wstrb(bs),.rsp_valid(brv),.rsp_ready(1'b1),
@@ -129,7 +178,8 @@ module k9gba_top(
    .busy(busy),.refresh_count(),.SDRAM_DQ(sdram_dq),.SDRAM_A(sdram_addr),.SDRAM_BA(sdram_ba),
    .SDRAM_nRAS(sdram_ras_n),.SDRAM_nCAS(sdram_cas_n),.SDRAM_nWE(sdram_we_n));
  gba_video video(.clk(fclk),.we(pwe&&!paused),.x(px),.y(py),.pixel(pixel),.sample_l(al),.sample_r(ar),
-   .running(on),.clk_pixel(pclk),.clk_pixel5(pclk5),.sys_clk(clk),
+   .running(on&&!menu_on),.clk_pixel(pclk),.clk_pixel5(pclk5),.sys_clk(clk),
+   .menu_on(menu_on),.text_addr(text_addr),.text_we(text_we),.text_wdata(text_wdata),.text_rdata(text_rdata),
    .debug_addr(fb_addr),.debug_data(fb_data),.debug_req(fb_request),.debug_valid(fb_valid),
    .tmds_clk_p(tmds_clk_p),.tmds_clk_n(tmds_clk_n),.tmds_d_p(tmds_d_p),.tmds_d_n(tmds_d_n),
    .frames(frames),.pixels(pixels));

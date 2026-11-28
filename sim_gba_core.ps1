@@ -2,7 +2,7 @@
 param([string]$Rom="build/gba_research/core_audit/GBA_MiSTer/sim/tests/armwrestler.gba",
       [string]$Source="build/gba/frozen",
       [string]$Output="build/gba/core_sim",
-      [string]$VivadoBin="D:/XILINX/Vivado/2019.1/bin")
+      [string]$VivadoBin="D:/XILINX/Vivado/2019.1/bin",[switch]$Performance)
 $ErrorActionPreference="Stop"
 $root=Split-Path -Parent $MyInvocation.MyCommand.Path
 $out=Join-Path $root $Output
@@ -14,11 +14,12 @@ $files=[regex]::Matches((Get-Content (Join-Path $src source_list.tcl) -Raw),'\{(
 Push-Location $out
 try {
  Copy-Item (Join-Path $src gba_bios_cultofgba.hex) . -Force
- & (Join-Path $VivadoBin xvlog.bat) -sv -i $src -d K9_GBA_PORTABLE -d CONFIG_H "D:/XILINX/Vivado/2019.1/data/ip/xpm/xpm_memory/hdl/xpm_memory.sv" @files (Join-Path $root tests/tb_gba_core.sv)
+ & (Join-Path $VivadoBin xvlog.bat) -sv -i $src -d K9_GBA_PORTABLE -d CONFIG_H "D:/XILINX/Vivado/2019.1/data/ip/xpm/xpm_memory/hdl/xpm_memory.sv" "D:/XILINX/Vivado/2019.1/data/verilog/src/glbl.v" @files (Join-Path $root rtl/gba/gba_clock_pause.sv) (Join-Path $root tests/tb_gba_core.sv)
  if($LASTEXITCODE-ne 0){throw "compile failed"}
- & (Join-Path $VivadoBin xelab.bat) tb_gba_core -s sim -timescale 1ns/1ps
+ & (Join-Path $VivadoBin xelab.bat) tb_gba_core glbl -L unisims_ver -s sim -timescale 1ns/1ps
  if($LASTEXITCODE-ne 0){throw "elaboration failed"}
- $log=(& (Join-Path $VivadoBin xsim.bat) sim -runall 2>&1 | Out-String)
+ $opts=if($Performance){@('--testplusarg','performance')}else{@()}
+ $log=(& (Join-Path $VivadoBin xsim.bat) sim -runall @opts 2>&1 | Out-String)
  $log | Write-Host
  if($log-notmatch 'GBA_CORE_SMOKE_PASS' -or $log-match '(?im)^\s*(Fatal:|ERROR:)'){throw "core smoke failed"}
 }finally{Pop-Location}

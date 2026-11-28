@@ -1,0 +1,61 @@
+module tb_gba_native_runtime;
+ reg clk=0;always #7.5 clk=~clk;
+ reg rst=1,load=0,menu=1;wire run,paged,done,err;wire [25:0]size;wire [2:0]backup;
+ wire hv,hw,hd;wire [20:0]ha;wire [31:0]hwd;wire [3:0]hs;
+ reg pending=0,memdone=0;reg [31:0]memq=0;
+ wire sr,sw;wire [31:0]slba;reg sb=0,sd=0,sv=0;reg [7:0]sdata=0;
+ reg [7:0]rom[0:1023];reg [31:0]memory[0:255];
+ integer checks=0,words=0,pos=0,delay=0,reads=0;reg [31:0]card_lba;
+ reg bad=0;wire pause_req,maintenance,busy,failed,flushed;
+ gba_native_runtime dut(.clk(clk),.rst(rst),.load_req(load),.menu_on(menu),.paused(1'b1),
+  .mem_busy(1'b0),.fault(1'b0),.quiescent(1'b1),.flush_req(1'b0),.flush_done(flushed),
+  .rom_cluster(32'd3),.file_size(32'd1024),.fat_lba(32'd10),.fat_size(32'd8),.data_lba(32'd26),
+  .data_end(32'd1024),.rom_dir(32'd2),.last_cluster(32'd999),.spc(8'd1),.nfats(8'd2),
+  .load_done(done),.load_error(err),.run(run),.paged(paged),.rom_size(size),.backup_type(backup),
+  .pause_req(pause_req),.maintenance(maintenance),.busy(busy),.failed(failed),
+  .host_valid(hv),.host_ready(!pending),.host_write(hw),.host_addr(ha),.host_wdata(hwd),.host_strb(hs),
+  .host_done(memdone),.host_rdata(memq),.sd_read(sr),.sd_write(sw),.sd_lba(slba),.sd_ready(1'b1),
+  .sd_busy(sb),.sd_done(sd),.sd_error(1'b0),.sd_valid(sv),.sd_data(sdata),.sd_waddr(9'd0),.sd_wdata(),
+  .cmd_req(1'b0),.cmd(8'd0),.arg0(32'd0),.arg1(32'd0),.payload_len(11'd0),.packet_addr(),.packet_data(8'd0),
+  .reply_done(),.reply_code(),.reply_len(),.reply_addr(11'd0),.reply_data(),.pc(28'd0),.frames(32'd0),
+  .pixels(32'd0),.transactions(32'd0),.hits(32'd0),.misses(32'd0),.fb_data(16'd0),.fb_valid(1'b0),
+  .fb_request(),.fb_addr(),.ee_addr(),.ee_wdata(),.ee_we(),.ee_rdata(8'd0),.dirty(1'b0),.dirty_clear());
+ always @(posedge clk)begin
+  memdone<=0;
+  if(hv&&!pending)begin
+   if(!hw||hs!=15)$fatal(1,"unexpected loader bus operation");
+   if(ha<256)begin memory[ha]<=hwd;words=words+1;end
+   else if(ha<21'h1e0000||ha>=21'h1f8000)$fatal(1,"resident loader corrupted ROM/map address %h",ha);
+   pending<=1;
+  end else if(pending)begin pending<=0;memdone<=1;end
+  sd<=0;sv<=0;
+  if(sw)$fatal(1,"no-backup ROM must never write SD");
+  if(sr&&!sb)begin sb<=1;pos=0;delay=2;card_lba=slba;reads=reads+1;end
+  else if(sb)begin
+   if(delay>0)delay=delay-1;
+   else if(pos<512)begin
+    sdata<=card_lba==27?rom[pos]:card_lba==29?rom[pos+512]:card_lba==10&&pos==12?8'd5:0;
+    sv<=1;pos=pos+1;
+   end else begin sb<=0;sd<=1;end
+  end
+ end
+ task load_cart;begin
+  @(negedge clk);load=1;wait(done);@(negedge clk);load=0;repeat(8)@(negedge clk);
+ end endtask
+ initial begin
+  for(integer n=0;n<1024;n=n+1)rom[n]=8'(n*17+3);
+  for(integer n=160;n<192;n=n+1)rom[n]=0;
+  rom[178]=8'h96;
+  begin reg [7:0]sum;sum=8'h19;for(integer n=160;n<189;n=n+1)sum=sum+rom[n];rom[189]=-sum;end
+  repeat(4)@(negedge clk);rst=0;load_cart();
+  if(err||!run||paged||backup!=0||size!=1024||words!=256||reads!=3)$fatal(1,"native fragmented load failed state=%d words=%d reads=%d",dut.state,words,reads);
+  for(integer n=0;n<256;n=n+1)if(memory[n]!=={rom[n*4+3],rom[n*4+2],rom[n*4+1],rom[n*4]})$fatal(1,"ROM word %d",n);
+  checks=checks+1;
+  // Menu pauses without dropping run or changing the cartridge image.
+  menu=0;repeat(10)@(negedge clk);menu=1;repeat(10)@(negedge clk);
+  if(!run||!pause_req)$fatal(1,"menu reset the cartridge");checks=checks+1;
+  rom[178]=0;load_cart();if(!err||run)$fatal(1,"invalid fixed header accepted");checks=checks+1;
+  $display("GBA_NATIVE_RUNTIME_PASS checks=%0d",checks);$finish;
+ end
+ initial begin #25000000;$fatal(1,"runtime timeout state=%0d count=%d",dut.state,dut.read_count);end
+endmodule

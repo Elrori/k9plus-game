@@ -16,6 +16,7 @@ module tb_gba_paged_storage;
  .mem_valid(mv),.mem_ready(1'b1),.mem_write(mw),.mem_addr(ma),.mem_wdata(md),.mem_strb(ms),
  .mem_done(done),.mem_rdata(mq),.mem_error(1'b0),
  .sd_init_req(init),.sd_host_req(hostread),.sd_host_lba(32'd100),
+ .maintenance(1'b0),.sd_host_write(1'b0),.sd_host_wdata(8'd0),.sd_host_waddr(),
  .sd_ready(sr),.sd_busy(sb),.sd_done(sd),.sd_error(se),.sdhc(sh),.sd_data(sdata),.sd_valid(sv),
  .sd_cs_n(cs),.sd_sck(sck),.sd_mosi(mosi),.sd_miso(1'b1),
  .pause_request(pause),.cache_fault(fault),.hits(hits),.misses(misses));

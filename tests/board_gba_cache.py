@@ -1,7 +1,8 @@
-"""Explicit read-only SD cache board acceptance using the original diagnostic.
+"""Explicit SD cache board acceptance using the original diagnostic.
 
 Requires /rom/K9 Cache32 Diagnostic.gba prepared separately through guarded FAT
-allocation. This test only changes volatile FPGA state, never SD/Flash contents.
+allocation. Native firmware may flush the previous game's ordinary FAT save
+before launch. The cache diagnostic itself has no battery save or SD writes.
 """
 import argparse
 import json
@@ -32,12 +33,21 @@ def main():
     parser.add_argument('--timeout', type=float, default=300)
     parser.add_argument('--stress', type=int, default=16)
     args = parser.parse_args()
-    out = ROOT / 'build/gba/board_cache'
-    out.mkdir(parents=True, exist_ok=True)
     k.progress_bar = progress
     board = k.K9Game()
     record = {}
     try:
+        native = gba.native_shell(board)
+        out = ROOT / ('build/gba/native_cache' if native else 'build/gba/board_cache')
+        out.mkdir(parents=True, exist_ok=True)
+        def menu():
+            if native:
+                from board_gba_native import wait_saved
+                board.send(k.CMD_MENU, 1)
+                return wait_saved(board)
+            board.request(k.CMD_MENU, 1)
+            time.sleep(.06)
+            return gba.info(board)
         gba.load_sd(board, 'K9 Cache32 Diagnostic.gba')
         start = time.monotonic()
         while True:
@@ -57,8 +67,7 @@ def main():
             time.sleep(3)
         record['status_before_stop'] = status
         record['elapsed_seconds'] = time.monotonic() - start
-        board.request(0x30, 1)
-        time.sleep(.06)
+        menu()
         mailbox = struct.unpack('<7I', gba.read_mem(board, 0x780000, 28))
         expected = (65536 - 8) * 3
         if mailbox[:4] != (0x4750394b, expected, 0, 1):
@@ -69,9 +78,11 @@ def main():
         # with the same map. The outstanding physical SD read must drain safely.
         paused_stops = 0
         for cycle in range(args.stress):
-            result, _ = board.request(0x22)
+            result, _ = board.request(k.CMD_RESET if native else 0x22)
             if result:
                 raise AssertionError('Restart refused')
+            if native:
+                board.request(k.CMD_MENU, 0)
             deadline = time.monotonic() + 1
             while True:
                 current = gba.info(board)
@@ -80,19 +91,20 @@ def main():
                 if current['paused'] or time.monotonic() > deadline:
                     paused_stops += int(current['paused'])
                     break
-            board.request(0x30, 1)
-            time.sleep(.02)
-            stopped = gba.info(board)
-            if stopped['running'] or stopped['fault']:
+            stopped = menu()
+            if stopped['fault'] or (not stopped['paused'] if native else stopped['running']):
                 raise AssertionError(stopped)
             print('GBA_CACHE_STOP_RESTART_PASS', cycle, flush=True)
         if args.stress and not paused_stops:
             raise AssertionError('Stress never observed an active cache pause')
         record['stop_restart_cycles'] = args.stress
         record['observed_paused_stops'] = paused_stops
-        result, _ = board.request(0x22)
+        result, _ = board.request(k.CMD_RESET if native else 0x22)
         if result:
             raise AssertionError('Final restart refused')
+        if native:
+            board.request(k.CMD_MENU, 0)
+        record['native_menu'] = native
         record['final_status'] = gba.info(board)
         (out / 'result.json').write_text(json.dumps(record, indent=2))
         print('GBA_CACHE_BOARD_PASS', json.dumps(record), flush=True)

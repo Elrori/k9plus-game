@@ -2,7 +2,92 @@
 
 最后更新：2026-11-28。新接手的人先读本文件，再读 README.md 和 docs/PROTOCOL.md。
 
-## 当前有效状态：GBA SD只读缓存验收通过（2026-11-28 15:01）
+## 当前有效：GBA持久存档/正式菜单已发布并验收完成（2026-11-28）
+
+- v9 GBA 6b0a0003已写Flash0x800000，NES/GB也已更新；真实GBA→NES→GBC→GBA
+  自动切核加载和跨核存档恢复PASS，ESC暂停/继续原现场、GUI搜索框ESC/F5均通过实板事件测试。
+- 原创SRAM跨JTAG重配恢复、独立SAV CRC/两FAT链/最新generation与RAM对比PASS；
+  Mario Flash128KiB实际Save & Quit→ESC落盘→JTAG重配→File1 Continue→3命恢复已目视截图确认。
+  证据mario_restore_file2.png/mario_restore_success.png，native_acceptance/mario_save_restore.json。
+- 性能主因之一为ROM逐指令CDC/单字SDRAM往返；CPU侧L1后同原创驻留诊断
+  11596/11596/11595（旧4182），约2.773倍，接近短延迟外存仿真11595。
+  不代表所有游戏原速；Mario4MiB现驻留，与旧paged不能单因果比较。
+  mario_final_level连续截图：4.0s时300、6.0s时297、8.0s时295、9.5s时292，
+  真关卡计时推进、无fault；未做原机对照、音频或全兼容认证，勿宣称完全消除慢动作。
+- 原生32MiB196584次比较0错，36.844s，16/16缺页暂停重启PASS，native_cache/result.json。
+- GUI实机导入/启动/替换/删除隔离NES文件PASS（从GBA发起，含切回NES），无遗留临时ROM。
+- 三槽均只擦0x220000并完整槽尾复核；原14文件与MBR最终SHA已PASS，
+  额外GUI管理后original_files_after_gui_transfer.log也已14文件全部PASS。
+- 本轮未做物理断电；重配验证清空FPGA状态但SD仍供电。持久化不是即时状态；
+  用户必须游戏内保存后ESC等同步，不支持任意掉电保证。EEPROM最高地址串行/持久引擎
+  分别仿真PASS，真实游戏DMA链路尚待更多板测。NES/GB电池存档不在本次范围。
+- 完整system_release.log回归全部PASS（shell29、旧库两类、native两类、empty/missing/limit、
+  bad chain/oversize），无Fatal/ERROR/FAIL；host14/manager8/GUI离线再次PASS。
+- 源码/文档最终diff核对、git diff --check、构建manifest检查全部PASS；
+  host14/manager8/GUI离线收尾复跑PASS，本次实现与验收脚本一并提交。
+  build/第三方游戏与备份均不入库，第三方tracked源码未修改。
+- 收尾只读网口复核：板停在GBA正式菜单，Mario CRC A44BA79F，4MiB驻留；
+  paused=true、dirty=false、save_active=false、save_error=0、generation=4、fault=false。
+  可从上位机“继续游戏”恢复；原始记录native_acceptance/final_board.json。
+
+以下为本阶段过程记录，冲突时以本节为准。
+
+- 18:55最新有效：v9已闭合setup/hold +0.470/+0.020ns，29107 LUT、73.5 BRAM、47 DSP，
+  bit SHA d55198e1aa6456c1151ca382d91144fe29690a173da3e605d4a54d60ebeb4192。
+  JTAG后exercise/重配restore全部PASS：boot1→2，A1保持→2；ESC期间CPU mailbox/PPU均冻结，
+  resume不增加boot；独立SAV CRC/链/两FAT/generation与RAM一致。
+  performance三样本11596/11596/11595（旧4182，同原创ROM驻留，约2.773倍），F5 boot3→4且A2保留。
+  GUI搜索框真实Escape事件/worker/UDP暂停续玩PASS；F5板测为协议测试，GUI仅绑定+离线检查。
+  正式GBA Flash0x800000已安全发布，只擦0x220000，镜像2192012bytes，完整4MiB槽尾复核相同。
+  bin SHA a0cfa6aa81045eb8824844ae8aa4b891ebc498f0af2741f61a87fe6cdf8bf789。
+  GBA→Jackal NES→Tetris GBC→GBA真实重配自动加载PASS，跨核boot6→7/A2保留，菜单文字检查PASS。
+  32MiB新原生菜单cache回归session74537，native_cache.log；下一步Mario与最终原文件复核。
+
+- 18:43接续：v8时序+0.740/+0.018ns且bit生成成功，seal后已JTAG。
+  原创诊断首次自主FAT保存创建成功，generation1、两CRC正确；CPU未启动导致exercise失败。
+  根因：menu_on=1时门控在boot loading握手完成前停钟，ungated boot计数却继续，
+  核心看不到loading下降沿、gbaon保持0。top门控改为boot[3]后才允许暂停。
+  v9 session79236、build_native_v9.log，18:36启动综合；**GBA Flash仍旧，不能发布v8。**
+  tb_gba_core现使用真实BUFGCE+top启动时序，已观测loading完成和ROM执行，长回归继续。
+  首写579扇区逐字节审计PASS（517扇区改变，仅文件514+两FAT+目录），原14文件/MBR SHA全部PASS。
+  exercise重试需--existing-save，先独立验证既有SAV链/CRC和写前journal允许字节，禁止覆盖preflight。
+  GUI补F5全窗口绑定，与ESC保持一致；host14/manager8/GUI离线再PASS。
+
+- 18:19最新：v7布局/布线成功，但setup -5.104ns、hold +0.052ns，禁止上板。
+  timing确认最坏为native_entry[0]→11字节LFN checksum展开→state（37级）。
+  已改CORE4逐字节累加checksum（NES/GB不改），save头身份比较提前寄存。
+  shell_checksum_sim.log全PASS，native_header_pipeline_sim.log runtime3+三种存档各15 PASS。
+  完整v8 session42142、build_native_v8.log，18:17重新综合；板仍NES菜单，未GBA自主写卡。
+
+- 本轮RTL/host已实现GBA原生FAT加载、双快照SAV、切换前flush、ESC现场暂停/续玩、
+  四系统目录、GBA文字菜单、ROM L1。**尚未新GBA上板/GBA槽写入；NES/GB槽更新见下。**
+- NES新版6b0a99a6、GB新版6b0a9cfa已通过JTAG和Flash，10条四系统菜单与GUI测试通过。
+  NES setup/hold +0.676/+0.023ns；GB +1.585/+0.015ns。
+- 17:43更新：NES0/GB0x400000两个Flash镜像均写入、逐块校验、全槽尾部保护复核通过。
+  GB新版6b0a9cfa已JTAG和Flash启动；GB→Jackal NES→Tetris GBC→NES自动加载通过。
+  GBA槽尚未写。两个镜像均2192012字节，只擦2228224字节，尾部逐字节保持。
+- GBA v3 LUT超限、v4布局packing不足均未产有效新bit；v5因soft-reset CDC问题主动停止。
+  现v6 session6689，17:53启动，18:02综合29482 LUT/72RAMB36+3RAMB18/47DSP，
+  0 errors/critical，IWRAM8/EEPROM2通过；opt/place/route进行中。旧accepted_build不可使用。
+  save/runtime sector四lane共享读、CORE4壳LFN单写LUTRAM、BCD顺序复用降低面积。
+- 18:09更新：v6仍因packing失败（1365control sets），无新bit；v7 session20538
+  从同源synth.dcp重试NoBramPowerOpt/remap/control_set_merge，已通过详细布局，正在post-place。
+  scripts/implement_gba.tcl现拆分实现，resume检查源码时间且保留IWRAM/EEPROM/时序gate。
+- F5时run仍高而CPU toggle复位会重放旧请求，bridge已将两端握手epoch一起复位。
+  platform_softreset_fixed.log全PASS（bridge18），shell_serial_sim_v4.log全PASS，
+  native_sim_banked_v2.log三种backup各15checks PASS；host14/manager8/GUI离线PASS。
+  EEPROM真实serial+XPM另8checks PASS，含8KiB最高block、512B模式、soft reset保留、维护byte口。
+- tests/board_gba_native.py preflight只读PASS：诊断CRC E458973F；预测SAV
+  cluster5518..5534，LBA2171264起544扇区，metadata35sector写前备份已留存。
+- 原SD文件/全部元数据与Flash三槽完整双读备份在 build/gba/native_backup/manifest.json。
+  GBA槽尾offset0x280000..0x2e3aff有未知非FF数据，不可整槽擦除。
+- 性能旧板4182 loops/frame；短延迟外存仿真11595，core smoke PASS。
+  不是原机原速认证；新L1尚未实测。说明见 docs/GBA_SAVE_MENU.md。
+- tests/board_gba_performance.py已补同ROM驻留吞吐与F5实测；board_gba_cache.py已适配原生菜单，
+  不再向新版发旧0x22；两者待新GBA上板。GUI Escape窗口级绑定与事件worker板测待执行。
+- 下一步：资源/时序→JTAG原创save→重配恢复→Mario性能→最小Flash擦除与三核切换→原文件hash复核。
+
+## 历史已验收：GBA SD只读缓存（2026-11-28 15:01）
 
 - 用户已确认驻留版HDMI正常可玩；本阶段继续完成32MiB SD cache。当前JTAG易失
   固件`6b0a0002`，未改NES/GB Flash。最终板上运行SD版Mario，`fault=false`。

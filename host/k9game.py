@@ -51,7 +51,7 @@ CMD_REBOOT = 0x64
 CMD_FL_UNPROT = 0x65
 
 # Flash layout: the NES core boots from 0; other cores live in fixed slots.
-SLOTS = {"nes": 0x000000, "gb": 0x400000}
+SLOTS = {"nes": 0x000000, "gb": 0x400000, "gba": 0x800000}
 TYPE_NES, TYPE_GB, TYPE_GBC = 1, 2, 3
 CMD_FB_READ = 0x40
 CMD_TEXT_READ = 0x41
@@ -965,7 +965,7 @@ def main(argv: list[str] | None = None) -> int:
         import k9gui
         k9gui.main()
     sub.add_parser("gui", help="open the integrated desktop ROM manager and keyboard pad").set_defaults(func=gui, offline=True)
-    p = sub.add_parser("sd-write", aliases=["sd-add"], help="copy original .nes/.gb/.gbc files into /rom (keeps other games)")
+    p = sub.add_parser("sd-write", aliases=["sd-add"], help="copy original .nes/.gb/.gbc/.gba files into /rom (keeps other games)")
     p.add_argument("roms", nargs="+", help="ROM files or directories (recursive, flattened into /rom)")
     p.add_argument("--replace", action="store_true", help="replace same-name files; default refuses overwriting")
     p.add_argument("--legacy", action="store_true", help="write the old K9NES.LIB instead of original files")

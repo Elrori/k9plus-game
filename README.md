@@ -1,15 +1,26 @@
-# K9+ FPGA NES / GB / GBC 游戏机
+# K9+ FPGA NES / GB / GBC / GBA 游戏机
 
 基于 Colorlight K9+（XC7A50T-1FGG484）和 XI050CD 底板。NES 使用 [NESTang](https://github.com/nand2mario/nestang)，GB/GBC 使用 [Gameboy_MiSTer](https://github.com/MiSTer-devel/Gameboy_MiSTer)。
 
 - HDMI 输出 720p，设计带 48 kHz 音频。NES 默认按 4:3 显示，GB/GBC 画面放大 5 倍并居中。
-- NES 位流位于 Flash `0x000000`，GB/GBC 位流位于 `0x400000`。默认从 Flash 进入 NES 菜单，在菜单中选游戏会自动切换到对应核心并加载游戏。
-- 两个核心直接扫描 FAT32 SD 卡根目录下的 `rom` 文件夹，支持原始 `.nes`、`.gb` 和 `.gbc` 文件，普通文件复制即可导入，无需打包。以太网用于手柄、游戏管理和调试。没有 `rom` 文件夹时兼容旧 `K9NES.LIB`。
+- NES 位流位于 Flash `0x000000`，GB/GBC 位流位于 `0x400000`，GBA 位于 `0x800000`。默认从 Flash 进入 NES 菜单，选游戏会自动切换对应核心并加载。
+- 三个位流直接扫描 FAT32 SD 卡根目录下的 `rom` 文件夹，支持原始 `.nes`、`.gb`、`.gbc` 和 `.gba` 文件，普通文件复制即可导入，无需打包。以太网用于手柄、游戏管理和调试。没有 `rom` 文件夹时菜单仍可使用；上位机首次导入自动创建，也兼容旧 `K9NES.LIB`。
 
-## GBA 驻留与 SD 缓存实验版（2026-11-28）
+## GBA持久存档与正式菜单（2026-11-28）
+
+- 新版三核已写入板载Flash；GBA `6b0a0003` 接入四系统目录与自动切核，电脑无需上传ROM映射。
+- ESC呼出正式菜单并暂停，继续游戏保留现场；F5才复位。上位机搜索框等非手柄区域同样支持ESC/F5。
+- GBA通过普通FAT双快照SAV保存SRAM/Flash/EEPROM；原创SRAM跨JTAG重配、跨核恢复和Mario Flash游戏内保存/重配读档已板测。EEPROM串行存储与持久化已分别仿真，真实游戏DMA整条仍需更多板测。
+- 游戏内先保存，再按ESC，等显示「存档已同步」后断电。该SAV为K9容器，不是通用模拟器raw SAV；不是即时状态存档，NES/GB电池存档不包含在本次实现内。
+- 慢动作主因之一是ROM指令每次跨时钟访问SDRAM。新增CPU侧ROM L1，同原创ROM驻留诊断由4182提升到11596 loops/可见帧（约2.77倍）；Mario4MiB改为驻留，较大ROM仍使用SD缓存。此值不是所有游戏或原机原速认证。
+
+32MiB原生缓存196584次比较零错、16轮缺页暂停重启、GUI事件/UDP及三核真实切换均通过。详细板上版本与证据以HANDOFF.md顶部为准。
+使用约定、存档格式和掉电边界见 [GBA存档与菜单](docs/GBA_SAVE_MENU.md)。
+
+## 已验收的GBA驻留与只读SD缓存实验版（2026-11-28）
 
 GBA 独立实验位流已通过 JTAG 实机运行，用户确认 HDMI 输出正常且能玩。
-当前 `6b0a0002` 支持 ≤7.5 MiB 本地 ROM 上传，以及 **FAT32 `/rom/*.gba` ≤32 MiB
+历史 `6b0a0002` 支持 ≤7.5 MiB 本地 ROM 上传，以及 **FAT32 `/rom/*.gba` ≤32 MiB
 只读 SD 缓存**。上位机校验文件、上传 FAT 扇区映射后，FPGA 自主缺页读取，运行时
 无需电脑提供 ROM 数据；以太网键盘手柄仍需上位机。游戏中心提供本地/SD 两个加载入口，
 Q/E 为 L/R；GBA 固件不能增删 SD 文件，管理文件请切回 NES/GB 固件或用读卡器。

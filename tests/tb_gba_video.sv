@@ -4,6 +4,7 @@ module tb_gba_video;
  wire valid;wire [15:0]data;integer checks=0;
  gba_video dut(.clk(clk),.we(we),.x(x),.y(y),.pixel(pixel),.sample_l(16'd0),.sample_r(16'd0),
  .running(1'b1),.clk_pixel(pclk),.clk_pixel5(pclk),.sys_clk(sys),.debug_req(req),.debug_addr(addr),
+ .menu_on(1'b0),.text_addr(11'd0),.text_we(1'b0),.text_wdata(8'd0),.text_rdata(),
  .debug_valid(valid),.debug_data(data),.tmds_clk_p(),.tmds_clk_n(),.tmds_d_p(),.tmds_d_n(),.frames(),.pixels());
  task put(input [7:0]xx,yy,input [14:0]color);begin
    @(negedge clk);x=xx;y=yy;pixel={color[14:10],1'b0,color[9:5],1'b0,color[4:0],1'b0};we=1;

@@ -1,13 +1,23 @@
+`timescale 1ns/1ps
 module tb_gba_core;
- reg clk16=0,clk50=0,resetn=0;always #30 clk16=~clk16;always #10 clk50=~clk50;
- reg [2:0]loading=0;wire on;wire [27:0]pc;
+ reg raw16=0,raw50=0,run=0,menu=1;always #30 raw16=~raw16;always #10 raw50=~raw50;
+ wire clk16,clk50,paused;
+ reg [2:0]rs=0;reg [3:0]boot=0;
+ always @(posedge raw16)begin
+   rs<={rs[1:0],run};
+   if(!rs[2])boot<=0;else if(!(&boot))boot<=boot+1;
+ end
+ wire resetn=rs[2];wire [2:0]loading=rs[2]&&!boot[3]?3'd1:3'd0;
+ gba_clock_pause gate(.mclk(raw16),.fclk(raw50),.run(run&&boot[3]),.pause_request(menu),
+   .core_mclk(clk16),.core_fclk(clk50),.paused(paused));
+ wire on;wire [27:0]pc;
  wire [25:2]a;wire [31:0]d;reg [31:0]q[1:3];wire rd,wr;wire [3:0]be;wire [1:0]port;
  reg ready=0;wire [7:0]x,y;wire [17:0]pixel;wire we;wire [15:0]al,ar;
- gba_core dut(.clk16(clk16),.clk50(clk50),.resetn(resetn),.backup_type(3'd0),.joy_btns(12'd0),
+ gba_core dut(.clk16(clk16),.clk50(clk50),.resetn(resetn),.backup_type(3'd3),.joy_btns(12'd0),
  .loading(loading),.loader_do(8'd0),.loader_do_valid(1'b0),.gba_on(on),.debug_pc(pc),
  .cpu_mem_addr(a),.cpu_mem_wdata(d),.cpu_mem_rdata(q),.cpu_mem_rd(rd),.cpu_mem_wr(wr),
  .cpu_mem_be(be),.cpu_mem_ready(ready),.backup_written(1'b0),.cpu_mem_port(port),
- .eeprom_rd(1'b0),.eeprom_wr(1'b0),.eeprom_addr(13'd0),.eeprom_rdata(),.eeprom_wdata(8'd0),
+ .eeprom_clk(clk50),.eeprom_rd(1'b0),.eeprom_wr(1'b0),.eeprom_addr(13'd0),.eeprom_rdata(),.eeprom_wdata(8'd0),
  .cartram_dirty_clear(1'b0),.cartram_dirty(),.config_backup_type(),
  .pixel_out_x(x),.pixel_out_y(y),.pixel_out_data(pixel),.pixel_out_we(we),
  .sound_out_left(al),.sound_out_right(ar));
@@ -22,9 +32,10 @@ module tb_gba_core;
    $readmemh("rom.hex",rom);
    for(integer i=0;i<98304;i=i+1)ram[i]=0;
    q[1]=0;q[2]=0;q[3]=0;
-   repeat(6)@(negedge clk16);resetn=1;
-   repeat(6)@(negedge clk16);loading=1;
-   repeat(8)@(negedge clk16);loading=0;
+   repeat(6)@(negedge raw16);run=1;
+   wait(paused);repeat(6)@(negedge raw16);
+   if(!on)$fatal(1,"menu gated core before cartridge loading handshake");
+   menu=0;wait(!paused);
  end
  always @(posedge clk16)begin
    ready<=0;
@@ -60,7 +71,11 @@ module tb_gba_core;
      end
      if(cycles%100000==0)$display("GBA_CORE_PROGRESS cycles=%d pc=%h on=%b tx=%d frames=%d pix=%d known=%d halt=%b line=%d gcycles=%d",cycles,pc,on,tx,frames,pix,known,dut.halt,dut.gpu.igba_gpu_timing.linecounter,dut.gpu.igba_gpu_timing.cycles_reg);
      if(cycles==30000 && tx==0)$fatal(1,"no external transactions");
-     if(game_frames==3 || cycles==3000000)begin
+     if(($test$plusargs("performance") ? ram[65539][15:0]>=3 : game_frames==3) || cycles==3000000)begin
+       if($test$plusargs("performance"))begin
+         $display("GBA_CPU_REFERENCE loops_per_visible_frame=%0d SRAM=%h %h %h %h",ram[65538][23:0],ram[65536],ram[65537],ram[65538],ram[65539]);
+         if(ram[65536]!==32'h5653394b||ram[65538][23:0]==0||ram[65539][15:0]<3)$fatal(1,"performance mailbox missing");
+       end
        if(tx<100||frames<1||known<100)$fatal(1,"core failed to execute/render");
        if(game_cycles<1000)$fatal(1,"still in BIOS, not game execution");
        image_file=$fopen("game.ppm","w");
