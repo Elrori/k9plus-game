@@ -2,6 +2,41 @@
 
 最后更新：2026-11-28。新接手的人先读本文件，再读 README.md 和 docs/PROTOCOL.md。
 
+## 当前有效状态：GBA 驻留实机通过（2026-11-28 13:57）
+
+- 用户已现场确认 HDMI 输出正常、实际能玩；网络截图已验证 Mario 标题、文件/模式选择、世界地图和关卡切换。用户现场确认是可玩结论的来源，不能把此前自动截图误写成已完成精确角色追踪。
+- 板上 JTAG 易失 GBA `6b0a0001`，4 MiB Mario 完整上传与逐字节读回通过；Flash 与 SD 未被本阶段修改。位流已备份到 `build/gba_resident_20261128/`。
+- 当前 bit SHA256 `5e6a2c9c9c7eaacb1766dd9ecefa6b54ec5106316e100e192ca818aa2c5a6dee`；setup/hold +1.340/+0.017 ns；0 errors/critical，IWRAM8/EEPROM2 RAMB 容量检查通过。
+- 7,864,320 字节 ROM 区全地址板上写读、EWRAM256KiB 与 backup128KiB 初始化全部通过；原创输入 ROM 方向移动和十个按钮像素验证通过，证据 `build/gba/board_input/result.json`。
+- 平台43checks、存储6组、核心 demo smoke 全 PASS；host10项与 GUI 离线通过。核心仿真 `build/gba/demo_fixed/xsim.log` 最终 GBA_CORE_SMOKE_PASS。
+- 当前上限仍为7.5MiB驻留，存档仅易失，声音尚无单独量化验收；32MiB SD缓存、正式菜单/Flash切核尚未接入。用户已要求继续下一步。
+- 接下来在独立生成/实现目录推进只读 SD ROM cache、全机安全时钟暂停和32MiB映射；保留当前可回退位流。禁止 raw/格式化/LBA0/未分配区写入。
+
+以下较早时刻的“未上板/未可玩”和长任务状态均为历史记录，以本节为准。
+
+## 2026-11-28：GBA 驻留集成进行中（13:15 更新）
+
+后续 13:40：完整内存+截图锁存+CPU 同步 reset 版构建过关，setup/hold
++1.000/+0.056 ns，DRC 仅 59 条 DSP pipeline warnings，无异步 BRAM control
+警告。已 JTAG 易失下载一次，但顶层主动拉低 PHY reset 使网口掉链；通过
+`scripts/boot_existing_flash.tcl` 仅重读原 Flash，恢复 NES `6b098b73` 与 1Gbps。
+现已把 `eth_rst_n` 改回与 NES/GB 一致常高，session 49183 重建中；
+**不要用上次的 accepted_build.json 下旧位流**，源码散列会正确拒绝。
+核心 Mario 仿真执行到 ROM 0x080007xx 且 7 帧 PASS，但画面全白、未可玩。
+原创 demo 初版被 GCC 默认 build-id 段撑到 128MiB（已定位并用
+--build-id=none + ROM 大小/首字断言修好）；不是 GBA CPU 异常，当前
+`build/gba/demo_fixed` 仿真 session 73649。平台43checks及存储6组全PASS，
+FAT/native/probe回归通过，GUI 原NES实机连接/列表/PAD/释放/刷新/断开通过。
+
+- **仍未证实可玩，尚未 JTAG 下载 GBA**。板上最近 PING 是正式 GB/GBC `6b098b75`；不能沿用更早 NES 状态。新固件不会访问 SD 或板载 Flash，仅计划 JTAG 易失配置。
+- 独立顶层 `rtl/gba/k9gba_top.sv` 已接核心、packed SDRAM、CDC bridge、以太网加载/读回、HDMI/APU、卡带 Flash 仿真、手柄。7.5 MiB 驻留 ROM + 256 KiB EWRAM + 128 KiB backup；未接 SD 分页、持久存档、全机 CE。
+- **废弃 13:05 的旧 bitstream**：虽然 setup/hold +0.060/+0.053 ns，但初始化脚本误给子模块输出 `rdata_iwram/mem_dout` 加 INIT，综合丢失 IWRAM/EEPROM（8-5972）。已改为 wire，重建；不能烧该旧 bit。
+- 新构建从冻结的 `build/gba/frozen` 读取，不再与仿真生成目录共用。综合 0 critical，20,291 LUT、62 RAMB36+2 RAMB18、24 DSP；硬检查 IWRAM=8 和 EEPROM=2 块 RAMB 均通过。帧缓冲按 128+32 行分 bank，真实 XPM 边界读回测试通过，降低地址取整浪费。实现尚在运行。
+- `sim_gba_platform.ps1`：control 13、bridge 9、backup Flash 15、video 6 checks 全 PASS。`tests/test_gba_host.py` 8 项及 `tests/test_gui.py` 通过。核心仿真仍在启动；旧 1M-cycle 测试只停在 BIOS 初始化，未判通过；现允许 3M cycles 并要求真实 game PC 和渲染。
+- GUI 增加实验固件识别、本地 GBA 加载、Q/E=L/R，GBA 时禁 SD 按钮，明确停止后重新开始而非暂停；未完成 GBA 板级联调或 GUI 点击验收。
+- 用户 `build/homebrew/pokemon-emerald-cn.gba` 实为 ZIP，内含 32 MiB ROM，首版拒绝加载；原文件未改。`super-mario-advance-4.gba` 是有效 4 MiB 原始 GBA、FLASH1M，用于用户本地测试，不分发。
+- 当前长任务：Vivado session 39374；核心仿真 session 55386。先等时序/bit，再仅 JTAG；跑 `tests/board_gba.py` 小块→全地址读回，然后 Mario 上传、画面与按键证据。勿格式化/raw/写 LBA0 或未分配区。
+
 ## 2026-11-28：GBA 可行性与首阶段存储原型
 
 - **当前边界：尚无可玩的 GBA 固件**。没有 GBA bitstream、HDMI/APU/输入集成、板级时序或游戏兼容性通过结论；菜单和游戏中心不增加 `.gba` 启动入口。正式 NES/GB 构建与位流保持不变。完整分析、复现命令和 gate 见 `docs/GBA_FEASIBILITY.md`。

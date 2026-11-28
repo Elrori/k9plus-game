@@ -1,0 +1,88 @@
+// Resident first-stage memory map. CPU and debug share one packed/RMW backend.
+// ROM <=7.5MiB; EWRAM=0x780000, backup=0x7c0000 (128KiB).
+module gba_resident_bridge(
+ input wire mclk, resetn, input wire cpu_rd,cpu_wr,
+ input wire [25:2] cpu_addr, input wire [31:0] cpu_wdata,
+ input wire [3:0] cpu_be, input wire [1:0] cpu_port,
+ output logic [31:0] cpu_rdata [1:3], output logic cpu_ready,
+ input wire clk,rst, input wire enabled,
+ input wire host_valid, output wire host_ready, input wire host_write,
+ input wire [20:0] host_addr, input wire [31:0] host_wdata,
+ input wire [3:0] host_strb, output logic host_done,
+ output logic [31:0] host_rdata,
+ output wire req_valid,input wire req_ready,output wire req_write,
+ output wire [20:0] req_addr,output wire [31:0] req_wdata,
+ output wire [3:0] req_strb,input wire rsp_valid,
+ input wire [31:0] rsp_rdata,input wire rsp_error,
+ output logic fault,output logic [31:0] transactions
+);
+ logic request_toggle=0, response_toggle=0;
+ logic [23:0] ca; logic [31:0] cd; logic [3:0] cb;
+ logic cw; logic [1:0] cp;
+ (* ASYNC_REG="TRUE" *) logic [1:0] rs=0, qs=0;
+ (* ASYNC_REG="TRUE" *) logic [1:0] cpu_reset_sync=0;
+ logic [31:0] response_data; logic [3:0] response_be;
+ logic [1:0] response_port; logic pending=0;
+ logic [31:0] expanded_data;
+ always @(posedge mclk) begin
+   rs <= {rs[0],response_toggle}; cpu_ready <= 0;
+   if(!resetn) begin request_toggle<=0; pending<=0;rs<=0;
+     cpu_rdata[1]<=0;cpu_rdata[2]<=0;cpu_rdata[3]<=0;
+   end else begin
+     if((cpu_rd||cpu_wr)&&!pending) begin
+       ca<=cpu_addr;cd<=cpu_wdata;cb<=cpu_be;cw<=cpu_wr;cp<=cpu_port;
+       request_toggle<=!request_toggle;pending<=1;
+     end
+     if(pending && rs[1]==request_toggle) begin
+       case(response_port)
+         1:cpu_rdata[1]<=expanded_data;
+         2:cpu_rdata[2]<=expanded_data;
+         3:cpu_rdata[3]<=expanded_data;
+       endcase
+       cpu_ready<=1; pending<=0;
+     end
+   end
+ end
+ logic [1:0] state=0; logic owner=0; logic seen=0;
+ always @* begin
+   case(response_be)
+     1:expanded_data={4{response_data[7:0]}};
+     2:expanded_data={4{response_data[15:8]}};
+     4:expanded_data={4{response_data[23:16]}};
+     8:expanded_data={4{response_data[31:24]}};
+     3:expanded_data={2{response_data[15:0]}};
+     12:expanded_data={2{response_data[31:16]}};
+     default:expanded_data=response_data;
+   endcase
+ end
+ logic w;logic [20:0] addr;logic [31:0] data;logic [3:0] be;
+ assign host_ready=!rst&&state==0&&!enabled&&!cpu_reset_sync[1];
+ assign req_valid=!rst&&state==1;assign req_write=w;
+ assign req_addr=addr;assign req_wdata=data;assign req_strb=be;
+ always @(posedge clk) begin
+   qs<={qs[0],request_toggle};cpu_reset_sync<={cpu_reset_sync[0],resetn};host_done<=0;
+   if(rst) begin state<=0;seen<=0;qs<=0;response_toggle<=0;fault<=0;transactions<=0;end
+   else case(state)
+     0:begin
+       if(!enabled)begin seen<=0;qs<=0;response_toggle<=0;end
+       if(host_valid&&host_ready) begin
+         owner<=0;w<=host_write;addr<=host_addr;data<=host_wdata;be<=host_strb;state<=1;
+       end else if(enabled && qs[1]!=seen) begin
+         owner<=1;seen<=qs[1];w<=cw;data<=cd;be<=cb;state<=1;
+         if(!ca[23]) addr<=ca[20:0];
+         else if(ca[23:16]==8'h80) addr<=21'h1e0000+ca[15:0];
+         else addr<=21'h1f0000+{7'd0,ca[13:0]};
+       end
+     end
+     1:if(req_ready) state<=2;
+     2:if(rsp_valid) begin
+       fault<=fault|rsp_error;transactions<=transactions+1;
+       if(owner) begin response_data<=rsp_rdata;response_be<=cb;response_port<=cp;
+         response_toggle<=seen;
+       end else begin host_rdata<=rsp_rdata;host_done<=1;end
+       state<=0;
+     end
+     default:state<=0;
+   endcase
+ end
+endmodule

@@ -1,7 +1,54 @@
 # K9+ GBA 可行性研究与实施门槛
 
-日期：2026-11-28。本文是工程评估，不表示已有可玩的 GBA 固件。
+日期：2026-11-28。驻留实验版已实机可玩，SD分页与完整功能仍分阶段实施。
 现有 NES / GB / GBC 位流、SD 文件、Flash 槽位保持不变。
+
+### 最新实机结论（2026-11-28 13:57）
+
+用户已现场确认 HDMI 输出正常、实际能玩。独立 GBA `6b0a0001` 的
+4 MiB Mario 上传/全读回、菜单、地图、关卡切换通过；原创 demo 方向移动与十键
+像素验证通过。7.5MiB全地址SDRAM写读通过。最终bit setup/hold +1.340/+0.017ns，
+IWRAM/EEPROM完整保留，bit及封存记录备份在 `build/gba_resident_20261128/`。
+声音、原速性能、持久存档、大ROM和全外设兼容性不能由该结论推导。
+下面较早进度仅作历史排错记录，当前状态以本节与 HANDOFF 顶部为准。
+
+### 驻留集成进度（2026-11-28 13:26）
+
+已加入独立实验顶层、packed SDRAM 共享桥、网络上传与全读回、HDMI/APU、
+卡带 Flash 命令仿真、统一 GUI 本地加载与 L/R。尚未证实真实游戏可玩。
+7.5 MiB ROM 驻留，不访问 SD 或板载 Flash；存档仅在易失 SDRAM。
+上游生成副本用开源 Cult-of-GBA BIOS，跳过启动动画但保留初始化/SWI。
+生成与实现目录为 `build/gba/frozen`，构建中禁止重生成此目录。
+
+已修综合误删 IWRAM/EEPROM 的多驱动初始化，脚本硬检查两者分别 8/2 块
+RAMB；帧缓冲按行分 bank，整体 62 RAMB36+2 RAMB18、约 20.3k LUT。
+13:05 旧 bit 虽时序过关但缺内存，禁止使用。13:22 完整内存版 setup
+-0.281 ns，脚本按预期阻止生成 bit；截图地址增加目标域锁存后正在重建。
+CPU Thumb 标志同步复位替代异步复位，消除其直接驱动 BRAM 控制的风险。
+
+`sim_gba_platform.ps1` control/bridge/backup/video 共 43 checks 通过；
+核心仿真执行用户本地 4 MiB ROM，约 1.2M 周期离开 BIOS，7 帧、268800
+已知像素、406921 外存访问。该结果只是执行/出帧，不是标题/游戏场景验证；
+仿真外存是理想响应，不代表真实 SDRAM 性能。`tests/gba_input_demo.S`
+是独立原创输入测试 ROM，验证方向移动与 10 个按钮，可公开复现。
+
+复现次序：
+
+```powershell
+python scripts/prep_gba_src.py --output build/gba/frozen
+vivado -mode batch -source scripts/build_gba.tcl -log build/gba/vivado.log
+python scripts/gba_build_manifest.py
+vivado -mode batch -source scripts/program_gba_jtag.tcl
+python tests/board_gba.py --size 0x10000
+python tests/board_gba.py
+python scripts/build_gba_demo.py
+python tests/board_gba_input.py
+python host/gba.py load build/homebrew/super-mario-advance-4.gba
+```
+
+仅在构建/散列 gate 全通过后才允许 JTAG，绝不由这些脚本写 Flash。
+用户 `pokemon-emerald-cn.gba` 实际为 ZIP，解压后 32 MiB，不能按压缩后大小
+使用驻留模式；原文件未修改。完整游戏需后续 SD 分页/全机 CE/兼容性测试。
 
 ## 结论与推荐路线
 

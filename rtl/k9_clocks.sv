@@ -19,12 +19,14 @@ module k9_clocks #(
     parameter real CORE_MULT = 55.0,
     parameter int  CORE_DIV = 2,
     parameter real CORE_O0 = 32.0,
-    parameter int  CORE_O1 = 8
+    parameter int  CORE_O1 = 8,
+    parameter int  CORE_O3 = 48
 ) (
     input  wire clk_25m,
     output wire clk_nes,
     output wire clk_sdram,
     output wire clk_sdpin,
+    output wire clk_aux,
     output wire nes_locked,
     input  wire ps_en,          // clk_nes domain, one cycle
     input  wire ps_incdec,
@@ -35,7 +37,7 @@ module k9_clocks #(
     output wire clk_200m,
     output wire ref_locked
 );
-    wire nes_fb, nes_fb_buf, nes_c0, nes_c1, nes_c2;
+    wire nes_fb, nes_fb_buf, nes_c0, nes_c1, nes_c2, aux_raw;
     MMCME2_ADV #(
         .BANDWIDTH("OPTIMIZED"),
         .CLKIN1_PERIOD(40.0),
@@ -44,6 +46,7 @@ module k9_clocks #(
         .CLKOUT0_DIVIDE_F(CORE_O0),
         .CLKOUT1_DIVIDE(CORE_O1),
         .CLKOUT2_DIVIDE(CORE_O1),
+        .CLKOUT3_DIVIDE(CORE_O3),
         .CLKOUT2_PHASE(SDRAM_PIN_PHASE),
         .CLKOUT2_USE_FINE_PS("TRUE"),
         .COMPENSATION("ZHOLD")
@@ -51,7 +54,7 @@ module k9_clocks #(
         .CLKIN1(clk_25m), .CLKIN2(1'b0), .CLKINSEL(1'b1),
         .CLKFBIN(nes_fb_buf), .CLKFBOUT(nes_fb), .CLKFBOUTB(),
         .CLKOUT0(nes_c0), .CLKOUT0B(), .CLKOUT1(nes_c1), .CLKOUT1B(),
-        .CLKOUT2(nes_c2), .CLKOUT2B(), .CLKOUT3(), .CLKOUT3B(),
+        .CLKOUT2(nes_c2), .CLKOUT2B(), .CLKOUT3(aux_raw), .CLKOUT3B(),
         .CLKOUT4(), .CLKOUT5(), .CLKOUT6(),
         .DADDR(7'd0), .DCLK(1'b0), .DEN(1'b0), .DI(16'd0), .DO(), .DRDY(), .DWE(1'b0),
         .PSCLK(clk_nes), .PSEN(ps_en), .PSINCDEC(ps_incdec), .PSDONE(ps_done),
@@ -62,6 +65,7 @@ module k9_clocks #(
     BUFG nes_clk_bufg (.I(nes_c0), .O(clk_nes));
     BUFG sdram_clk_bufg (.I(nes_c1), .O(clk_sdram));
     BUFG sdpin_clk_bufg (.I(nes_c2), .O(clk_sdpin));
+    BUFG aux_clk_bufg (.I(aux_raw), .O(clk_aux));
 
     wire hdmi_fb, hdmi_fb_buf, hdmi_c0, hdmi_c1;
     MMCME2_BASE #(

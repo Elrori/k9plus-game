@@ -8,12 +8,12 @@
 
 ## GBA 研究与首阶段实施（2026-11-28）
 
-**尚无可玩的 GBA 固件，菜单/游戏中心暂不提供 `.gba` 启动。**
-已核实板载 SDRAM 是 8 MiB，并完成 GBATang 基础核心的 XC7A50T 资源综合
-（16,321 LUT、41 RAMB36、24 DSP），以及独立 packed SDRAM / 字节写合并 /
-ROM cache 原型。SD 只能后备只读 ROM，不能代替实时 RAM/VRAM，也不能保证
-所有 32 MiB 游戏原速运行。方案、测试入口、证据与未完成项见
-[GBA 可行性报告](docs/GBA_FEASIBILITY.md)。本阶段未替换现有 NES/GB 位流。
+GBA 独立实验位流已通过 JTAG 实机运行，用户确认 HDMI 输出正常且能玩。
+当前支持 ≤7.5 MiB 原始 GBA 的以太网上传、完整读回校验、HDMI 与十键手柄；
+游戏中心识别 GBA 固件后提供本地加载，Q/E 为 L/R。运行 `python host/gba.py load <游戏.gba>`
+也可加载。7.5 MiB SDRAM 全量读写与原创输入 ROM 均通过板测。
+仅易失配置，不替换现有 NES/GB Flash；存档未持久化，16/32 MiB SD缓存正在实施，
+不能视为全游戏兼容或全功能完成。方案与证据见 [GBA 可行性报告](docs/GBA_FEASIBILITY.md)。
 
 ## 原始 ROM 与桌面游戏中心（2026-11-27）
 

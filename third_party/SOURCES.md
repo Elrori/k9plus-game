@@ -10,7 +10,7 @@ verilog-ethernet: fdda280ae377b7401fab6726292ed445bb291bbc fix
 
 Restore: git clone <url> <dir> && git -C <dir> checkout <commit>
 
-GBATang is not part of the NES/GB build and does not yet run on K9+.
+GBATang runs in an experimental standalone K9+ GBA build, separate from NES/GB.
 Its GPL-3.0 LICENSE is retained with generated probe sources under build/.
 See docs/GBA_FEASIBILITY.md and scripts/prep_gba_probe.py for the pinned,
 non-mutating source preparation and the limits of the resource estimate.
