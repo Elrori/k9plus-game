@@ -2,6 +2,42 @@
 
 最后更新：2026-11-28。新接手的人先读本文件，再读 README.md 和 docs/PROTOCOL.md。
 
+## 最新：绿宝石里程碑、加载/音频修复已JTAG验收（2026-11-28）
+
+- annotated tag `milestone/gba-emerald-playable-2026-11-28`指向c785184，未推送。
+  原可玩bit/bin/seal/frozen保存在build/gba_milestone_20261128；Flash仍6b0a0003。
+- 新6b0a0004仅JTAG：setup/hold +0.579/+0.025ns，29190 LUT、73.5 BRAM、47 DSP，
+  bit SHA87425e848f3433cfff3d00a1290510f72ee7b06244901819b918b1fcfa046727，seal通过。
+- 真实SPI改22.222MHz，高15ns/低30ns，保留下降沿至MISO采样的低相裕量。
+  首次试验高30ns/低15ns在板读卡失败，已否决/回退，未SD写入；
+  新测试增加18ns行为MISO延迟，防止理想零延迟SD模型掩盖错误。NES/GB实例默认不变。
+- 同一32MiB绿宝石SELECT到运行：34.141→29.891秒，缩短12.45%；仍全文件CRC与
+  backup签名扫描以匹配A4BB8693.SAV，不采用文件名/大小伪身份，也不裁剪ROM。
+  开场19.859s：431次miss、SD停顿1.0872%、DMA A欠载0；证据latency_speed_v2.json。
+- 已修正移植APU四个PSG声道缺失4MHz时基：只quarter tick累计，MMIO/DMA仍16MHz；
+  同时避免增量被同周期非阻塞减法覆盖。真实APU八项pitch/length/sweep/envelope/DMA
+  定向仿真PASS，旧源同测试失败。未编辑第三方tracked源码，只改生成脚本。
+- Mario4MiB驻留加载4.140秒；实板进入File1/关卡（mario_level_confirmed.png），
+  19.953s实关卡采样无SD暂停、DMA A新增欠载0，latency_mario_level_speed_v2.json。
+  先前转场累计出现1736次欠载，不能宣称全部音频问题消除；最终HDMI听感待用户试听。
+  PPU约59fps不是CPU原速证明，不宣称原机速度/全兼容。
+- 原创32MiB196584次比较0错，30.703秒，16/16缺页暂停重启PASS，cache_speed_v2.log；
+  CPU参考仿真11595，板上11595/11596，与既有L1性能一致。
+- 新SD时钟下既有原创SRAM保存→JTAG重配→恢复/A键/续玩均PASS；独立两FAT/
+  header和body CRC/latest generation对RAM一致。只有诊断SAV有意推进至20代；
+  其他存档、MBR、14条目录项和簇链保持，speed_acceptance/save_clock_regression.json。
+  最早first-creation journal因之前合法增加Emerald已过期，未绕过其保护；本轮另做既有
+  文件baseline和SAV全文备份，用board_gba_speed_save.py执行单独验收。
+- platform/native/audio/core仿真、host36项和GUI离线PASS；代码diff/manifest已检查。
+  未烧新Flash，保留电源重启可回退的里程碑固件；不要把旧Flash误说成新版。
+- 收尾再次绿宝石加载29.922秒，warmup/Start后19.875秒SD暂停0.7714%，
+  DMA A本窗口新增欠载0（启动/转场此前累计56，不隐藏），latency_emerald_music_speed_v2.json。
+  MBR/14条目录与簇链/所有SAV对本轮诊断后baseline一致，最终paused=true、dirty=false、
+  active=false、error=0、fault=false、generation1，截图speed_acceptance/emerald_final.png。
+  当前可从GUI继续绿宝石试听；新的SD卡/更多卡型与物理音频未认证。
+
+以下为此前阶段记录，若冲突以上节为准。
+
 ## 最新修复：Emerald导入ZIP识别（2026-11-28）
 
 - 用户的build/homebrew/pokemon-emerald-cn.gba实际为7282268字节ZIP，另含

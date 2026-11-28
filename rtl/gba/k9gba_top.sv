@@ -83,7 +83,7 @@ module k9gba_top(
    .flash_wp_n(flash_wp_n),.flash_hold_n(flash_hold_n),.op_go(fl_go),.op(fl_op),.addr(fl_addr),.rd_len(fl_len),
    .busy(),.done(fl_done),.info(fl_info),.rd_data(fl_rd),.rd_valid(fl_valid),.wr_idx(fl_idx),.wr_data(shell_wdata));
  k9_iprog iprog(.clk(clk),.go(iprog_go),.addr(iprog_addr),.raw_we(icap_we),.raw_idx(icap_idx),.raw_word(icap_word),.raw_n(icap_n));
- k9_system #(.CLK_HZ(66_666_667),.BUILD_ID(32'h6b0a0003),.CORE_TYPE(4),.MAX_ROM_BYTES(33554432)) system(
+ k9_system #(.CLK_HZ(66_666_667),.BUILD_ID(32'h6b0a0004),.CORE_TYPE(4),.MAX_ROM_BYTES(33554432)) system(
    .clk(clk),.rst(rst),.key_n(key_n),.rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),
    .tx_din(tx_data),.tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.eth_activity(1'b0),
    .sd_init_req(shell_sd_init),.sd_rd_req(shell_sd_rd),.sd_wr_req(shell_sd_wr),.sd_lba(shell_lba),
@@ -118,7 +118,21 @@ module k9gba_top(
    .payload_len(ext_plen),.packet_addr(ext_packet_addr),.packet_data(ext_packet_data),.reply_done(ext_reply_done),.reply_code(ext_reply_code),
    .reply_len(ext_reply_len),.reply_addr(ext_reply_addr),.reply_data(ext_reply_data),.pc(pc),.frames(frames_sys),.pixels(pixels_sys),
    .transactions(transactions),.hits(cache_hits),.misses(cache_misses),.fb_data(fb_data),.fb_valid(fb_valid),.fb_request(fb_request),.fb_addr(fb_addr),
-   .ee_addr(ee_addr),.ee_wdata(ee_wdata),.ee_we(ee_we),.ee_rdata(ee_rdata),.dirty(cart_dirty|flash_dirty),.dirty_clear(dirty_clear));
+   .ee_addr(ee_addr),.ee_wdata(ee_wdata),.ee_we(ee_we),.ee_rdata(ee_rdata),.dirty(cart_dirty|flash_dirty),.dirty_clear(dirty_clear),
+   .profile_stalls(profile_stalls),.profile_cycles(profile_cycles),.audio_samples(audio_samples),.audio_underruns(audio_underruns));
+ reg [31:0]profile_stalls=0,profile_cycles=0;
+ always @(posedge clk)begin
+   if(!run)begin profile_stalls<=0;profile_cycles<=0;end
+   else if(!menu_on)begin
+     profile_cycles<=profile_cycles+1;
+     if(pause_request)profile_stalls<=profile_stalls+1;
+   end
+ end
+ wire [63:0]core_audio;wire [31:0]audio_samples,audio_underruns;
+ xpm_cdc_gray #(.WIDTH(32),.DEST_SYNC_FF(2)) audio_sample_cdc(
+   .src_clk(core_mclk),.src_in_bin(core_audio[31:0]),.dest_clk(clk),.dest_out_bin(audio_samples));
+ xpm_cdc_gray #(.WIDTH(32),.DEST_SYNC_FF(2)) audio_underrun_cdc(
+   .src_clk(core_mclk),.src_in_bin(core_audio[63:32]),.dest_clk(clk),.dest_out_bin(audio_underruns));
  assign sd_init_req=shell_sd_init;
  assign sd_host_req=runtime_busy?runtime_rd:shell_sd_rd;
  assign sd_host_write=runtime_busy?runtime_wr:shell_sd_wr;
@@ -133,7 +147,7 @@ module k9gba_top(
  // NESTang host A is bit0; GBATang expects bit8 for A and bit0 for B.
  wire [11:0]gj={joy[11:10],1'b0,joy[0],joy[7:2],1'b0,joy[1]};
  gba_core gba(.clk16(core_mclk),.clk50(core_fclk),.resetn(rs[2]),.backup_type(backup_type),.joy_btns(gj),
-   .loading(loading),.loader_do(8'd0),.loader_do_valid(1'b0),.gba_on(on),.debug_pc(pc),
+   .loading(loading),.loader_do(8'd0),.loader_do_valid(1'b0),.gba_on(on),.debug_pc(pc),.debug_audio(core_audio),
    .cpu_mem_addr(ca),.cpu_mem_wdata(cwd),.cpu_mem_rdata(crd),.cpu_mem_rd(cr),.cpu_mem_wr(cw),
    .cpu_mem_be(cb),.cpu_mem_ready(ready),.backup_written(1'b0),.cpu_mem_port(cp),
    .eeprom_clk(clk),.eeprom_rd(1'b1),.eeprom_wr(ee_we),.eeprom_addr(ee_addr),.eeprom_rdata(ee_rdata),.eeprom_wdata(ee_wdata),

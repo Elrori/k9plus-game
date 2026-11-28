@@ -4,13 +4,16 @@
 //
 // Supports SDSC (byte addressed) and SDHC/SDXC (block addressed) cards.
 // Initialization runs at clk/(2*SLOW_HALF) (~400 kHz), data transfers at
-// clk/(2*FAST_HALF).  One 512-byte block per request: CMD17 read streams the
+// clk/(FAST_HALF+FAST_LOW). One 512-byte block per request: CMD17 read streams the
 // payload out on rd_data/rd_valid; CMD24 write fetches it through wr_addr /
 // wr_data (wr_data must be valid two clocks after wr_addr changes, which a
 // synchronous BRAM satisfies).
 module sd_spi #(
     parameter int SLOW_HALF = 27,
-    parameter int FAST_HALF = 1
+    parameter int FAST_HALF = 1,
+    // Optional asymmetric fast clock. SPI mode 0 samples MISO at the rising
+    // edge: preserve LOW time after the card changes data at the falling edge.
+    parameter int FAST_LOW = FAST_HALF
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -49,11 +52,13 @@ module sd_spi #(
     logic [7:0] spi_sh;
     logic [2:0] spi_bit;
     logic       spi_high;
-    localparam DIV_BITS = $clog2(SLOW_HALF > FAST_HALF ? SLOW_HALF : FAST_HALF) > 0 ?
-                         $clog2(SLOW_HALF > FAST_HALF ? SLOW_HALF : FAST_HALF) : 1;
+    localparam FAST_MAX = FAST_HALF > FAST_LOW ? FAST_HALF : FAST_LOW;
+    localparam DIV_MAX = SLOW_HALF > FAST_MAX ? SLOW_HALF : FAST_MAX;
+    localparam DIV_BITS = $clog2(DIV_MAX) > 0 ? $clog2(DIV_MAX) : 1;
     logic [DIV_BITS-1:0] spi_div;
 
     wire [DIV_BITS-1:0] half = fast ? DIV_BITS'(FAST_HALF - 1) : DIV_BITS'(SLOW_HALF - 1);
+    wire [DIV_BITS-1:0] low_half = fast ? DIV_BITS'(FAST_LOW - 1) : DIV_BITS'(SLOW_HALF - 1);
 
     always_ff @(posedge clk) begin
         spi_done <= 0;
@@ -68,17 +73,18 @@ module sd_spi #(
                 sd_mosi <= spi_tx[7];
                 spi_bit <= 3'd7;
                 spi_high <= 0;
-                spi_div <= half;
+                spi_div <= low_half;
             end
         end else if (spi_div != 0) begin
             spi_div <= spi_div - 1'b1;
         end else begin
-            spi_div <= half;
             if (!spi_high) begin
+                spi_div <= half;
                 sd_sck <= 1;
                 spi_high <= 1;
                 spi_sh <= {spi_sh[6:0], sd_miso};
             end else begin
+                spi_div <= low_half;
                 sd_sck <= 0;
                 spi_high <= 0;
                 if (spi_bit == 0) begin

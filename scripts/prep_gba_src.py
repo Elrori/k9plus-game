@@ -30,6 +30,8 @@ for f in list(out.glob('*.v')) + list(out.glob('*.sv')):
     if f.name == 'gba_core_probe.sv':
         t = t.replace('module gba_core_probe (', 'module gba_core (')
         t = t.replace('output gba_on,', 'output gba_on, output [27:0] debug_pc,')
+        t = t.replace('output gba_on,', 'output [63:0] debug_audio, output gba_on,')
+        t = t.replace('.debug_fifocount()', '.debug_fifocount(debug_audio)')
         t = t.replace('input clk16, clk50, resetn,', 'input clk16, clk50, resetn, input [2:0] backup_type,')
         t = t.replace('input eeprom_rd, eeprom_wr,', 'input eeprom_clk, input eeprom_rd, eeprom_wr,')
         t = t.replace('.eeprom_rd(eeprom_rd)', '.eeprom_clk(eeprom_clk), .eeprom_rd(eeprom_rd)')
@@ -145,6 +147,46 @@ end
     if f.name == 'sound_gba_sound_dma.v':
         t = t.replace('assign debug_fifocount = fifo_cnt;', '')
         t = t.replace('reg [2:0] fifo_cnt;', 'reg [2:0] fifo_cnt;\nassign debug_fifocount = fifo_cnt;')
+        t = t.replace('assign debug_fifocount = fifo_cnt;', '''reg [31:0] k9_samples=0,k9_underruns=0;
+assign debug_fifocount={k9_underruns,k9_samples};
+always @(posedge clk)begin
+    if(reset)begin k9_samples<=0;k9_underruns<=0;end
+    else if(new_sample_request&&!FIFO_REGISTER_written)begin
+        k9_samples<=k9_samples+1;
+        if(afterfifo_cnt==3&&fifo_cnt==0)k9_underruns<=k9_underruns+1;
+    end
+end''')
+        t = t.replace('output [31:0]                        debug_fifocount;', 'output [63:0]                        debug_fifocount;')
+    if f.name == 'sound_gba_sound.v':
+        # PSG derives from the original 4 MHz GB timebase, while direct sound
+        # must consume CPU timer ticks at 16 MHz. Keep MMIO/mixing clocked on
+        # every CPU cycle; only the four PSG channels receive a quarter tick.
+        t = t.replace('    input                      clk;', '''    input                      clk;
+    reg [1:0] k9_psg_div=0;
+    wire k9_psg_tick=(k9_psg_div==3);
+    always @(posedge clk)begin
+        if(reset||!gb_on)k9_psg_div<=0;
+        else k9_psg_div<=k9_psg_div+1'b1;
+    end''')
+        assert t.count('.gb_on(gbsound_on)') == 4
+        t = t.replace('.gb_on(gbsound_on)', '.gb_on(gbsound_on), .k9_psg_tick(k9_psg_tick)')
+        t = t.replace('output [31:0]              debug_fifocount;', 'output [63:0]              debug_fifocount;')
+        # Count channel A only: do not connect both channels to one output.
+        t = t.replace('.debug_fifocount(debug_fifocount)', '.debug_fifocount()')
+        t = t.replace('.debug_fifocount()', '.debug_fifocount(debug_fifocount)', 1)
+    if f.name in ('sound_gba_sound_ch1.v', 'sound_gba_sound_ch3.v', 'sound_gba_sound_ch4.v'):
+        t = t.replace('(clk, reset, gb_on,', '(clk, reset, gb_on, k9_psg_tick,', 1)
+        at = t.index('    `GB_BUS_PORTS_DECL;')
+        t = t[:at] + '    input k9_psg_tick;\n' + t[at:]
+        # Accumulate on the quarter tick and subtract on intervening clocks.
+        # Otherwise a later nonblocking subtraction drops an increment and
+        # makes every period threshold+1 (especially audible at high notes).
+        t, n = re.subn(r'(soundcycles_\w+ <= soundcycles_\w+ \+ 1;)',
+                       r'if(k9_psg_tick) \1', t)
+        assert n == (4 if 'ch1' in f.name else 2 if 'ch3' in f.name else 3)
+        t, n = re.subn(r'if \(soundcycles_(\w+) >= ([^)]+)\)',
+                       r'if (!k9_psg_tick && soundcycles_\1 >= \2)', t)
+        assert n == (4 if 'ch1' in f.name else 2 if 'ch3' in f.name else 3)
     if f.name == 'common_sim_spram_be.sv':
         # Upstream simulation indexes the full 32-bit bus into an 8K RAM.
         # Hardware truncates the index; explicitly model IWRAM mirroring too.

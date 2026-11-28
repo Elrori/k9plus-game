@@ -1,5 +1,5 @@
-// Host validates FAT and uploads one LBA per ROM sector to 0x700000.
-// All runtime misses are autonomous CMD17 reads; no SD write path exists.
+// Native loader validates FAT and builds one LBA per ROM sector at 0x700000.
+// Runtime misses are read-only; saves/host writes require paused maintenance.
 module gba_paged_storage #(parameter CACHE_LINES=8192)(
  input wire clk,rst,run,paged,
  input wire [25:0]rom_size,input wire [31:0]data_first,data_end,
@@ -80,7 +80,8 @@ module gba_paged_storage #(parameter CACHE_LINES=8192)(
  assign sd_stream=state==CARD_WAIT&&card_valid;
  assign sd_stream_done=(state==CARD_WAIT&&card_done)||state==MAP_ERROR;
  assign sd_stream_error=card_error||state==MAP_ERROR;
- sd_spi #(.SLOW_HALF(84),.FAST_HALF(2)) card(
+ // 66.667/(1+2)=22.222MHz; preserve 30ns LOW for card MISO settling.
+ sd_spi #(.SLOW_HALF(84),.FAST_HALF(1),.FAST_LOW(2)) card(
    .clk(clk),.rst(rst),.sd_cs_n(sd_cs_n),.sd_sck(sd_sck),.sd_mosi(sd_mosi),.sd_miso(sd_miso),
    .init_req(sd_init_req&&(!run||maintenance)),.rd_req(card_read||(sd_host_req&&(!run||maintenance))),
    .wr_req(sd_host_write&&(!run||maintenance)&&sd_host_lba!=0),.lba(card_read||state==CARD_WAIT?lba_q:sd_host_lba),

@@ -1,6 +1,6 @@
 // Native FAT loader / debug endpoint. SD and SDRAM run while GBA is paused.
 // The shell owns Ethernet/menu/multiboot; this engine owns cartridge lifetime.
-module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0003)(
+module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0004)(
  input wire clk,rst,load_req,menu_on,paused,mem_busy,fault,quiescent,flush_req,
  output wire flush_done,
  input wire [31:0]rom_cluster,file_size,fat_lba,fat_size,data_lba,data_end,rom_dir,last_cluster,
@@ -21,7 +21,8 @@ module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0003)(
  input wire [27:0]pc,input wire [31:0]frames,pixels,transactions,hits,misses,
  input wire [15:0]fb_data,input wire fb_valid,output logic fb_request=0,output logic [15:0]fb_addr=0,
  output wire [12:0]ee_addr,output wire [7:0]ee_wdata,output wire ee_we,input wire [7:0]ee_rdata,
- input wire dirty,output wire dirty_clear
+ input wire dirty,output wire dirty_clear,
+ input wire [31:0]profile_stalls,profile_cycles,audio_samples,audio_underruns
 );
  localparam IDLE=0,INIT=1,INIT_WAIT=2,ROM_SECTOR=3,ROM_MAP=4,ROM_MAP_WAIT=5,
    ROM_SCAN=6,ROM_WORD=7,ROM_WORD_WAIT=8,ROM_ADVANCE=9,FAT_READ=10,FAT_NEXT=11,
@@ -83,6 +84,10 @@ module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0003)(
   86:status=store_active;87:status=save_code;
   88,89,90,91:status=save_generation>>((a-88)*8);
   92,93,94,95:status=(rom_crc^32'hffffffff)>>((a-92)*8);
+  96,97,98,99:status=profile_stalls>>((a-96)*8);
+  100,101,102,103:status=profile_cycles>>((a-100)*8);
+  104,105,106,107:status=audio_samples>>((a-104)*8);
+  108,109,110,111:status=audio_underruns>>((a-108)*8);
  endcase end
  endfunction
  wire save_mem_ready,save_mem_done;wire [31:0]save_mem_rdata;

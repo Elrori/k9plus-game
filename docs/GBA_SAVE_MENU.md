@@ -36,6 +36,10 @@ NES/GB/GBC的电池存档持久化不由本次GBA保存引擎实现。
 - PING的46..47为ASCII G4，代表四系统原生目录顺序；NES/GB也有此标志。
 - GBA 0x70/0x75返回128字节：84 backup类型，85 dirty，86保存中，87错误码，
   88..91 generation，92..95 ROM CRC，均小端。
+- 6b0a0004增加96..99 SD缺页暂停周期、100..103运行周期（66.667MHz）、
+  104..107 DMA声道A消费样本数、108..111 A声道FIFO耗尽数。均32bit，差值取模；
+  系统周期约64.4秒回绕，采样窗口须短于此值。计数不是原机CPU速度认证，
+  FIFO计数只覆盖声道A，HDMI实际声音仍需试听。
 - 0x76请求显式保存，请求跨忙状态锁存。完成须dirty=0、active=0且error=0。
 - 0x30/arg0=1打开菜单无回复；arg0=0续玩有回复。不要等不到开菜单回复而重试复位。
 - 0x52只在暂停且总线排空后提供物理SDRAM读回，不支持运行中偷读。
@@ -68,3 +72,25 @@ multiboot验证GBA→NES→GBC→GBA与存档恢复。Mario实际执行Save & Qu
 mario_restore_success.png。原创32MiB196584次比较零错、16轮暂停重启全通过。
 tests/board_gba_performance.py对同一原创ROM做三次驻留吞吐采样，并测试F5；
 tests/board_gba_cache.py识别新菜单，使用F5/续玩替代旧实验0x22重启。
+
+## 加载与音频回归
+
+2026-11-28的6b0a0004仅JTAG验证，Flash仍为6b0a0003以保留已验收回退版本。
+同一32MiB绿宝石加载34.141→29.891秒；19.859秒开场采样SD暂停占1.0872%，
+DMA A新增欠载0。Mario4MiB驻留加载4.140秒；已进入实际关卡，19.953秒采样
+SD暂停0、DMA A新增欠载0。转场曾出现欠载，未认证全部场景声音或原机速度。
+PSG专用4MHz时基已修复，最终HDMI听感待现场试听。证据见HANDOFF最新节。
+
+`milestone/gba-emerald-playable-2026-11-28`保留用户确认绿宝石可玩的原版本。
+`tests/board_gba_latency.py --relaunch --output ...`记录SELECT到运行的真实耗时；
+可用`--warmup 15 --start`在开场之后再采样。脚本结束回菜单并等待存档同步。
+`tests/board_gba_sd_integrity.py snapshot/verify <json>`只读核对MBR、目录项、
+ROM/SAV簇链及完整SAV散列，不覆盖既有基线。
+
+`sim_gba_audio.ps1 -Source build/gba/frozen`测试真实SPI和生成的APU：
+SPI读/写/读回含18ns MISO延迟；四个PSG声道频率、length/sweep/envelope、
+DMA仍按CPU timer节奏取样。PSG只将时间累计除4，MMIO和DMA不降频。
+对旧生成源跑同一测试应失败，避免用没有覆盖错误的测试宣称修复。
+
+大ROM每次启动仍完整读文件、计算CRC32和识别backup签名，以保留现有SAV身份
+并检测直接换入的ROM内容。不以文件名/长度代替内容校验，也不擅自裁剪32MiB。

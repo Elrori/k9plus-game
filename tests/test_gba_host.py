@@ -16,6 +16,15 @@ class GbaHostTests(unittest.TestCase):
         return data
     def test_header(self):
         gba.validate_rom(self.valid())
+    def test_audio_profile_status(self):
+        raw=bytearray(128);raw[0]=1;raw[1]=2;raw[12:16]=b'4GBA'
+        struct.pack_into('<I',raw,30,0x6b0a0004)
+        struct.pack_into('<4I',raw,96,123,1000,2048,7)
+        class Board:
+            def request(self,cmd):return 0,raw
+        info=gba.info(Board())
+        self.assertEqual([info[n] for n in ('profile_stalls','profile_cycles','audio_samples','audio_underruns')],
+                         [123,1000,2048,7])
     def test_zip_disguised_as_gba(self):
         with self.assertRaisesRegex(ValueError,'ZIP'):gba.validate_rom(b'PK\x03\x04'+bytes(256))
     def test_checksum(self):

@@ -67,7 +67,11 @@ def info(board):
                 rom_size=struct.unpack_from('<I',data,80)[0],
                 backup_type=data[84], dirty=bool(data[85]), save_active=bool(data[86]),
                 save_error=data[87], save_generation=struct.unpack_from('<I',data,88)[0],
-                rom_crc=f'{struct.unpack_from("<I",data,92)[0]:08X}')
+                rom_crc=f'{struct.unpack_from("<I",data,92)[0]:08X}',
+                profile_stalls=struct.unpack_from('<I',data,96)[0],
+                profile_cycles=struct.unpack_from('<I',data,100)[0],
+                audio_samples=struct.unpack_from('<I',data,104)[0],
+                audio_underruns=struct.unpack_from('<I',data,108)[0])
 
 
 def native_shell(board):
