@@ -2,6 +2,22 @@
 
 最后更新：2026-11-28。新接手的人先读本文件，再读 README.md 和 docs/PROTOCOL.md。
 
+## 最新修复：Emerald导入ZIP识别（2026-11-28）
+
+- 用户的build/homebrew/pokemon-emerald-cn.gba实际为7282268字节ZIP，另含
+  __MACOSX资源叉，并非坏的GBA ROM。源SHA256为88cbe026221d6350d7c095819f8560cdd1261cbca34e938f2c43750347a6b867。
+- 上位机导入现在读取包内唯一.gba、忽略Mac元数据、限制解压大小并校验ZIP CRC与
+  GBA头；多ROM/加密/损坏/非法头拒绝写卡，不修改源包。批量导入逐文件解压避免整库驻内存。
+  GUI“导入文件/导入文件夹”和gba.py本地加载共用此逻辑，无需改RTL或重刷Flash。
+- 网口实际新增/rom/pokemon-emerald-cn.gba，33554432字节逐字节读回PASS；
+  内层ROM SHA256 1dfac09e1e6cbc9c269f84344d77f4c17a2fb7f3977aef4b61e551abd2769e2d，CRC A4BB8693。
+  13条原目录项不变、两份既有SAV全文SHA不变、新分配簇不重叠、MBR不变。
+- 正式菜单启动32MiB分页成功，frames1560→1679、无fault，Flash存档初始化generation1。
+  收尾ESC暂停并确认无dirty/active/error；板当前改为Emerald正式菜单，不再是Mario。
+  帧缓冲截图emerald_import_screen.png为游戏开场；不等于完整通关、音频或原机速度认证。
+  证据build/gba/emerald_import_acceptance.json，复现tests/board_gba_import.py。
+- 离线unittest共35项、GUI、FAT32、native测试及构建manifest全部PASS。
+
 ## 当前有效：GBA持久存档/正式菜单已发布并验收完成（2026-11-28）
 
 - v9 GBA 6b0a0003已写Flash0x800000，NES/GB也已更新；真实GBA→NES→GBC→GBA

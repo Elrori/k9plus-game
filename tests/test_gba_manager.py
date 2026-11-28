@@ -6,6 +6,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+import zipfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
@@ -102,6 +103,68 @@ class GbaManagerTests(unittest.TestCase):
         board = MemoryBoard(); before = bytes(board.image)
         with patch.object(gba, 'info', return_value={'paging_supported': True}):
             self.assertEqual(gba.sd_games(board), [])
+        self.assertEqual(bytes(board.image), before)
+
+    def test_disguised_zip_imports_raw_rom_and_ignores_macos_metadata(self):
+        board = MemoryBoard(); mbr = board.sd_read(0)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(k, 'progress_bar', return_value=lambda *a: None):
+            path = Path(tmp) / 'pokemon-emerald-cn.gba'
+            with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr('folder/game.gba', valid_rom())
+                archive.writestr('__MACOSX/folder/._game.gba', b'metadata')
+            original = path.read_bytes()
+            k.cmd_sd_add(board, SimpleNamespace(roms=[tmp], replace=False, verify=True))
+            volume = board.volume(); directory = volume.lookup('rom').cluster
+            entry = volume.lookup(path.name, directory)
+            self.assertEqual(entry.size, len(valid_rom()))
+            self.assertEqual(volume.read_entry(entry), valid_rom())
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(board.sd_read(0), mbr)
+
+    def test_ambiguous_or_invalid_archive_never_writes_card(self):
+        for entries in ({'one.gba': valid_rom(), 'two.gba': valid_rom()},
+                        {'readme.txt': b'no ROM'}, {'game.gba': bytes(1024)}):
+            board = MemoryBoard(); before = bytes(board.image)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'archive.gba'
+                with zipfile.ZipFile(path, 'w') as archive:
+                    for name, data in entries.items(): archive.writestr(name, data)
+                with self.assertRaises(ValueError):
+                    k.cmd_sd_add(board, SimpleNamespace(roms=[tmp], replace=False, verify=True))
+            self.assertEqual(bytes(board.image), before)
+
+    def test_archive_size_limit_is_checked_before_decompression(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'large.gba'
+            with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr('game.gba', valid_rom() + bytes(1024))
+            with patch.object(zipfile.ZipFile, 'open', side_effect=AssertionError('decompression started')):
+                with self.assertRaisesRegex(ValueError, 'exceeds'):
+                    gba.read_rom_file(path, max_size=1024)
+
+    def test_corrupt_archive_crc_never_writes_card(self):
+        board = MemoryBoard(); before = bytes(board.image)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'corrupt.gba'
+            with zipfile.ZipFile(path, 'w', zipfile.ZIP_STORED) as archive:
+                archive.writestr('game.gba', valid_rom())
+            raw = bytearray(path.read_bytes()); raw[raw.index(valid_rom())] ^= 1
+            path.write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, 'CRC'):
+                k.cmd_sd_add(board, SimpleNamespace(roms=[tmp], replace=False, verify=True))
+        self.assertEqual(bytes(board.image), before)
+
+    def test_native_load_compares_extracted_bytes_with_existing_rom(self):
+        board = MemoryBoard(); volume = board.volume(); directory = volume.mkdir('rom')
+        volume.write_native('archive.gba', valid_rom(), directory)
+        before = bytes(board.image)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(gba, 'native_shell', return_value=True), \
+             patch.object(gba, 'native_start') as start:
+            path = Path(tmp) / 'archive.gba'
+            with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr('game.gba', valid_rom())
+            gba.load(board, path)
+            start.assert_called_once_with(board, path.name)
         self.assertEqual(bytes(board.image), before)
 
     def test_native_gui_indices_never_select_gba_as_nes(self):

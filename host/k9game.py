@@ -693,7 +693,7 @@ def cmd_sd_add(k9: K9Game, args) -> None:
             raise K9Error(f"{path.name}: unsupported file extension")
         if path.suffix.lower()=='.gba':
             import gba
-            gba.validate_rom(path.read_bytes(),0x2000000)
+            gba.read_rom_file(path)
         else:read_rom(path)
         if path.suffix.lower() in (".gb", ".gbc") and path.stat().st_size > 4 * 1024 * 1024:
             raise K9Error(f"{path.name}: board supports at most 4 MB GB/GBC ROMs")
@@ -707,7 +707,9 @@ def cmd_sd_add(k9: K9Game, args) -> None:
             if old and not args.replace:
                 raise K9Error(f"{path.name}: already exists; use --replace to overwrite")
         for path in paths:
-            data = path.read_bytes()  # Preserve the original ROM, including a trainer.
+            # Re-read one validated file at a time; folder imports must not
+            # retain an entire library of decompressed GBA ROMs in memory.
+            data = gba.read_rom_file(path) if path.suffix.lower() == '.gba' else path.read_bytes()
             print(f"/rom/{path.name}: {len(data)} bytes")
             entry = vol.write_native(path.name, data, directory, replace=args.replace,
                                      write_data=lambda blocks: k9.sd_write_blocks(blocks, progress=progress_bar("write")))

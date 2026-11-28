@@ -2,9 +2,11 @@
 from pathlib import Path
 import argparse
 import hashlib
+import io
 import json
 import struct
 import time
+import zipfile
 import k9game as k
 
 
@@ -15,6 +17,35 @@ def validate_rom(data, max_size=0x780000):
         raise ValueError('Invalid GBA header/checksum; refusing to execute')
     if len(data)>max_size:
         raise ValueError('ROM exceeds resident 7.5 MiB limit' if max_size==0x780000 else 'ROM exceeds GBA 32 MiB limit')
+
+
+def read_rom_file(path, max_size=0x2000000):
+    """Read raw GBA or one ROM in a ZIP mislabeled .gba; never modify source."""
+    path = Path(path)
+    data = path.read_bytes()
+    if data[:4] == b'PK\x03\x04':
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                members = [item for item in archive.infolist()
+                           if not item.is_dir() and item.filename.lower().endswith('.gba')
+                           and '__MACOSX' not in item.filename.replace('\\', '/').split('/')
+                           and not item.filename.replace('\\', '/').split('/')[-1].startswith('._')]
+                if len(members) != 1:
+                    raise ValueError(f'{path.name}: ZIP must contain exactly one .gba ROM; found {len(members)}')
+                member = members[0]
+                if member.flag_bits & 1:
+                    raise ValueError(f'{path.name}: encrypted ZIP is not supported')
+                if member.file_size > max_size:
+                    raise ValueError(f'{path.name}: archived ROM exceeds {max_size / 1048576:g} MiB limit')
+                with archive.open(member) as stream:
+                    data = stream.read(max_size + 1)
+                if len(data) != member.file_size:
+                    raise ValueError(f'{path.name}: archived ROM size mismatch')
+        except (zipfile.BadZipFile, EOFError, RuntimeError, NotImplementedError) as exc:
+            raise ValueError(f'{path.name}: invalid or unsupported ZIP: {exc}') from exc
+        print(f'{path.name}: ZIP container detected; importing its ROM bytes ({len(data)} bytes), source unchanged')
+    validate_rom(data, max_size)
+    return data
 
 
 def info(board):
@@ -161,7 +192,7 @@ def read_mem(board, address, size, progress=None):
 def load(board, path, verify=True):
     if native_shell(board):
         from types import SimpleNamespace
-        data = path.read_bytes(); validate_rom(data, 0x2000000)
+        data = read_rom_file(path)
         board.send(k.CMD_MENU, 1)
         volume, directory = k.native_volume(board, create=True)
         existing = volume.lookup(path.name, directory)
@@ -172,8 +203,7 @@ def load(board, path, verify=True):
             k.cmd_sd_add(board, SimpleNamespace(roms=[str(path)], replace=False, verify=verify))
         native_start(board, path.name)
         return
-    data = path.read_bytes()
-    validate_rom(data)
+    data = read_rom_file(path, 0x780000)
     if not 192 <= len(data) <= 0x780000:
         raise ValueError('resident bring-up ROM must be 192 bytes to 7.5 MiB')
     if len(data) % 4:
