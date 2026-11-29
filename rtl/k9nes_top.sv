@@ -12,6 +12,7 @@
 module k9nes_top (
     input  wire        clk_25m,
     input  wire [3:0]  key_n,
+    input  wire        pad_uart_rx,
     output wire [1:0]  led,
 
     output wire        tmds_clk_p,
@@ -311,7 +312,7 @@ module k9nes_top (
                     .raw_we(icap_we), .raw_idx(icap_idx), .raw_word(icap_word), .raw_n(icap_n));
 
     k9_system #(.CLK_HZ(21_484_375), .BUILD_ID(`K9_BUILD_ID)) system (
-        .clk(clk), .rst(rst), .key_n,
+        .clk(clk), .rst(rst), .key_n, .pad_uart_rx,
         .rx_dout, .rx_empty, .rx_rd_en,
         .tx_din, .tx_wr_en, .tx_room, .tx_commit, .eth_activity,
         .sd_init_req, .sd_rd_req, .sd_wr_req, .sd_lba,

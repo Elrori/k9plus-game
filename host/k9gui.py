@@ -112,6 +112,23 @@ class BoardWorker(threading.Thread):
         self.events.put(("status", status))
 
     def execute(self, action, data):
+        if action == "firmware":
+            import firmware
+            bind, ip, bootstrap, vivado = data
+            if self.board is None:
+                self.board = k.K9Game(bind=bind or None, ip=ip or None)
+            try:
+                output = firmware.deploy(self.board, bootstrap=bootstrap, vivado=vivado,
+                                         progress=lambda label, done, total: self.events.put(("progress", (label, done, total))),
+                                         log=lambda line: self.events.put(("log", line)))
+                self.events.put(("connected", (self.board.bind, self.board.target[0])))
+                self.refresh()
+                self.events.put(("firmware_complete", str(output)))
+            except Exception:
+                self.board.close(); self.board = None
+                self.events.put(("disconnected", None))
+                raise
+            return
         if action == "connect":
             if self.board:
                 self.board.close()
@@ -332,6 +349,8 @@ class K9App:
         self.target_entry = ttk.Entry(connection, textvariable=self.target_ip, width=18); self.target_entry.pack(side="left", padx=8)
         self.connect_button = ttk.Button(connection, text="连接设备", command=self.connect); self.connect_button.pack(side="left", padx=8)
         self._button(connection, "刷新列表", lambda: self.submit("refresh")).pack(side="right")
+        self.flash_button = self._button(connection, "固化 FPGA…", self.flash_dialog)
+        self.flash_button.pack(side="right", padx=8)
         ttk.Label(outer, textvariable=self.info, foreground="#526278").pack(anchor="w", pady=(0, 14))
         body = ttk.Frame(outer); body.pack(fill="both", expand=True)
         left = ttk.Frame(body); left.pack(side="left", fill="both", expand=True, padx=(0, 18))
@@ -405,6 +424,8 @@ class K9App:
         disabled = self.busy or self.pending or self.closing
         for b in self.buttons:
             b.configure(state="normal" if self.connected and not disabled else "disabled")
+        # A blank new board cannot connect over Ethernet until JTAG bootstrap.
+        self.flash_button.configure(state="disabled" if disabled else "normal")
         if self.gba_mode and not self.native_gba:
             for b in self.sd_buttons: b.configure(state="disabled")
         if hasattr(self, "gba_button"):
@@ -420,7 +441,7 @@ class K9App:
     def submit(self, action, data=None):
         if self.busy or self.pending or self.closing:
             return
-        if action != "connect" and not self.connected:
+        if action not in ("connect", "firmware") and not self.connected:
             return
         self.release_all()
         self.pending = True
@@ -432,6 +453,47 @@ class K9App:
             self.submit("disconnect")
         else:
             self.submit("connect", (self.bind_ip.get().strip(), self.target_ip.get().strip()))
+
+    def flash_dialog(self):
+        if self.busy or self.pending or self.closing:
+            return
+        import firmware
+        try:
+            release, images = firmware.load_release()
+        except (OSError, ValueError, KeyError) as exc:
+            messagebox.showerror("固件检查失败", f"尚未开始烧录。\n{exc}\n\n需要本项目已验收的三核 BIT/BIN 文件；不要跳过校验。", parent=self.root)
+            return
+        self.release_all()
+        dialog = tk.Toplevel(self.root); dialog.title("固化 FPGA · 三核一键部署")
+        dialog.geometry("650x490"); dialog.resizable(False, False); dialog.transient(self.root)
+        panel = ttk.Frame(dialog, padding=20); panel.pack(fill="both", expand=True)
+        ttk.Label(panel, text="固化到板载 Flash · 断电后保留", font=("Microsoft YaHei UI", 15, "bold")).pack(anchor="w")
+        ttk.Label(panel, text=release['board'], foreground="#526278").pack(anchor="w", pady=(4, 12))
+        summary = "\n".join(f"{name.upper():5}  0x{item['address']:06X}  构建 {item['build']}  · SHA256 已核对"
+                            for name, item in images.items())
+        ttk.Label(panel, text=summary, font=("Consolas", 10), justify="left").pack(anchor="w", pady=6)
+        bootstrap = tk.BooleanVar(value=not self.connected)
+        vivado = tk.StringVar(value=firmware.DEFAULT_VIVADO)
+        ttk.Checkbutton(panel, text="新板 / 无网口固件：先通过 JTAG 临时引导（需 Vivado）", variable=bootstrap).pack(anchor="w", pady=(12, 5))
+        path_row = ttk.Frame(panel); path_row.pack(fill="x")
+        ttk.Entry(path_row, textvariable=vivado).pack(side="left", fill="x", expand=True)
+        def browse():
+            path = filedialog.askopenfilename(parent=dialog, title="选择 Vivado 启动程序", filetypes=[("Vivado", "vivado.bat"), ("所有文件", "*.*")])
+            if path: vivado.set(path)
+        ttk.Button(path_row, text="浏览…", command=browse).pack(side="right", padx=(8, 0))
+        ttk.Label(panel, text="仅连接一块同型号板卡，关闭其他管理客户端。\n先在游戏内完成保存，再 Esc 等待同步并停在板上菜单。\n将备份三槽全部内容，写后读回，保留槽尾；相同镜像跳过擦写。\n不格式化、不上传游戏、不改 SD 存档；结束会回到 NES 菜单。\n烧录中不要断电、拔线或关闭程序。备份在 build/firmware_deploy。",
+                  justify="left", foreground="#80510b", wraplength=600).pack(anchor="w", pady=16)
+        def start():
+            if bootstrap.get() and not pathlib.Path(vivado.get().strip()).is_file():
+                messagebox.showerror("找不到 Vivado", "请选择有效的 vivado.bat 路径。", parent=dialog); return
+            if not messagebox.askyesno("确认固化 FPGA", "将替换当前板卡 Flash 的 NES、GB/GBC、GBA 三个固定槽。\n原固件先备份；当前运行现场会丢失。\n\n确认游戏内保存已完成、SD 已同步，且只连接了目标板卡？", icon="warning", parent=dialog):
+                return
+            data = (self.bind_ip.get().strip(), self.target_ip.get().strip(), bootstrap.get(), vivado.get().strip())
+            dialog.destroy(); self.submit("firmware", data)
+        row = ttk.Frame(panel); row.pack(side="bottom", fill="x")
+        ttk.Button(row, text="取消", command=dialog.destroy).pack(side="right")
+        ttk.Button(row, text="开始固化并校验", command=start).pack(side="right", padx=10)
+        dialog.grab_set()
 
     def _populate(self):
         selected = set(self.tree.selection())
@@ -569,7 +631,7 @@ class K9App:
                 break
             if event == "busy":
                 self.busy = True; self.pending = False; self.progress["value"] = 0
-                self.task.set({"upload": "正在导入游戏…", "gba_load": "正在上传 GBA 并校验…", "gba_sd_list": "正在只读扫描 SD 游戏…", "gba_sd_load": "正在校验 SD ROM 与缓存映射…", "delete": "正在删除…", "connect": "正在连接…", "start": "正在加载游戏…"}.get(value, "正在处理…"))
+                self.task.set({"firmware": "固化 FPGA · 请勿断电…", "upload": "正在导入游戏…", "gba_load": "正在上传 GBA 并校验…", "gba_sd_list": "正在只读扫描 SD 游戏…", "gba_sd_load": "正在校验 SD ROM 与缓存映射…", "delete": "正在删除…", "connect": "正在连接…", "start": "正在加载游戏…"}.get(value, "正在处理…"))
                 self.release_all(); self._controls()
             elif event == "idle":
                 self.busy = False; self.pending = False; self.update_pad(); self._controls()
@@ -594,7 +656,7 @@ class K9App:
             elif event == "progress":
                 label, done, total = value
                 self.progress["value"] = done * 100 / max(total, 1)
-                self.task.set(f"{'写入' if label == 'write' else '校验'} {done}/{total}")
+                self.task.set(f"{ {'write':'写入', 'verify':'校验'}.get(label, label)} {done}/{total}")
             elif event == "save_status":
                 if value['save_error']:
                     self.task.set(f"存档失败 {value['save_error']} · 已暂停，请勿断电")
@@ -607,7 +669,10 @@ class K9App:
             elif event == "log":
                 self.append_log(value)
             elif event == "done":
-                self.progress["value"] = 100; self.task.set("完成")
+                self.progress["value"] = 100; self.task.set("固化完成 · 已从 Flash 启动" if value == "firmware" else "完成")
+            elif event == "firmware_complete":
+                self.append_log(f"固化通过，备份与报告：{value}")
+                messagebox.showinfo("固化 FPGA 完成", f"三核已写入或确认一致，读回校验及从 Flash 启动通过。\n已回到 NES 菜单，SD 目录及存档核对未变。\n\n备份和报告：{value}\n\n尚未做物理断电测试，可退出程序后断电重启确认。", parent=self.root)
             elif event == "error":
                 self.task.set("操作失败，见提示"); self.append_log(value)
                 messagebox.showerror("K9+ 操作失败", value, parent=self.root)

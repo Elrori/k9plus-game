@@ -1,0 +1,13 @@
+menu "K9 wireless pad"
+    config K9_PAD_TX_GPIO
+        int "UART1 TX GPIO (to FPGA pad_uart_rx)"
+        range 0 21
+        default 4
+        help
+            Default GPIO4 avoids boot straps GPIO2/8/9, native USB GPIO18/19,
+            flash GPIO12..17 and UART0 logging GPIO20/21 on common C3 Minis.
+            Confirm the exact Mini board schematic before wiring.
+    config K9_PAD_CLEAR_KEYS_ON_BOOT
+        bool "Forget Bluetooth pairing keys on every boot (recovery only)"
+        default n
+endmenu

@@ -73,6 +73,7 @@ read_verilog -sv [list \
     rtl/k9_axis_register.sv \
     rtl/k9_eth.sv \
     rtl/nes_video.sv \
+    rtl/k9_uart_pad.sv \
     rtl/k9_system.sv \
     rtl/k9nes_top.sv]
 read_xdc constraints/k9nes.xdc

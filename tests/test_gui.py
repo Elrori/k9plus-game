@@ -5,6 +5,7 @@ import sys
 import time
 import tkinter as tk
 import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "host"))
 import k9game as k
@@ -42,6 +43,15 @@ def main():
     assert not worker.is_alive() and fake.closed
     assert k.BTN_A in fake.pads and fake.pads[-1] == 0
     root = tk.Tk(); app = K9App(root); root.update()
+    assert str(app.flash_button['state']) == 'normal', 'Blank boards need offline JTAG deployment entry'
+    import firmware
+    with patch.object(firmware, 'load_release', return_value=({'board':'Test K9+'}, {
+            'nes':dict(address=0, build='00000001')})):
+        app.flash_dialog(); root.update()
+        dialogs = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+        assert len(dialogs) == 1
+        assert dialogs[0].title() == '固化 FPGA · 三核一键部署'
+        dialogs[0].destroy(); root.update()
     assert str(app.gba_button["state"]) == "disabled"
     assert root.bind('<Escape>'), 'ESC must work outside the pad canvas'
     assert root.bind('<F5>'), 'F5 must work outside the pad canvas'
@@ -73,6 +83,28 @@ def main():
     app.release_all(); assert app.worker.joy == 0
     app.worker.stop.set(); app.worker.join(2); root.destroy()
     print("TEST_GUI_PASS")
+
+
+def firmware_worker_test():
+    import firmware
+    worker = BoardWorker(queue.Queue()); board = FakeBoard(); board.bind = 'local'; board.target = ('board',50100)
+    with patch.object(k, 'K9Game', return_value=board), patch.object(firmware, 'deploy', return_value='backup/run') as deploy, patch.object(worker, 'refresh'):
+        worker.execute('firmware', ('local','board',True,'vivado.bat'))
+        assert deploy.call_args.args[0] is board
+        assert deploy.call_args.kwargs['bootstrap'] is True
+        assert worker.board is board and not board.closed
+        events = list(worker.events.queue)
+        assert ('firmware_complete','backup/run') in events
+        assert ('connected',('local','board')) in events
+    with patch.object(firmware, 'deploy', side_effect=RuntimeError('guard failed')):
+        try:
+            worker.execute('firmware', ('local','board',False,'vivado.bat'))
+            assert False, 'Failure must propagate'
+        except RuntimeError:
+            pass
+        assert worker.board is None and board.closed
+        assert ('disconnected',None) in list(worker.events.queue)
+    print('TEST_GUI_FIRMWARE_WORKER_PASS')
 
 
 def board_test():
@@ -153,4 +185,6 @@ def transfer_test():
 
 
 if __name__ == "__main__":
+    if not any(flag in sys.argv for flag in ('--transfer','--board')):
+        firmware_worker_test()
     transfer_test() if "--transfer" in sys.argv else board_test() if "--board" in sys.argv else main()

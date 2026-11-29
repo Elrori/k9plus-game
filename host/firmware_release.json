@@ -1,0 +1,34 @@
+{
+  "name": "K9+ DOOM fix doom_fix_20261129_v1",
+  "board": "K9+ XC7A50T-FGG484 + XI050CD",
+  "flash_jedec": "c22018",
+  "images": [
+    {
+      "slot": "nes",
+      "address": 0,
+      "build": "6b0b9fcc",
+      "bit": "build/releases/doom_fix_20261129_v1/nes/k9nes.bit",
+      "bit_sha256": "28b693edf7eded9de5e13df59030ee87bd1246954ea734b3f8e329afa4a8f0c3",
+      "bin": "build/releases/doom_fix_20261129_v1/nes/k9nes.bin",
+      "bin_sha256": "fa683808ee304b255c1be6b7ec7fffb5688fdaaeaaae5220361ca335cd1ce2d7"
+    },
+    {
+      "slot": "gb",
+      "address": 4194304,
+      "build": "6b0ba2c3",
+      "bit": "build/releases/doom_fix_20261129_v1/gb/k9gb.bit",
+      "bit_sha256": "b6d503f37f19de5f7f2ca987cf0a0345e7e9424844e01e7a9062a4148a5cb257",
+      "bin": "build/releases/doom_fix_20261129_v1/gb/k9gb.bin",
+      "bin_sha256": "3cc36ed67e6e90a76227899e9912909b1dca1cc2c4e7131640b9a1ee221a7442"
+    },
+    {
+      "slot": "gba",
+      "address": 8388608,
+      "build": "6b0ad002",
+      "bit": "build/releases/doom_fix_20261129_v1/gba/k9gba.bit",
+      "bit_sha256": "796fb60d47c784c10d0eb829e221f27753336b8bea427f812b6881384fc10767",
+      "bin": "build/releases/doom_fix_20261129_v1/gba/k9gba.bin",
+      "bin_sha256": "30bc2fceb69a27075ded1a880c77569dd74bd237a213a354207baa7c39b11027"
+    }
+  ]
+}

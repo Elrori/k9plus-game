@@ -29,6 +29,12 @@ module tb_gba_core;
  integer image_file;
  reg [27:0] trace_pc[0:31];reg [31:0]trace_code[0:31];integer trace_index=0;
  initial begin
+   if($test$plusargs("intrwait"))begin
+     for(integer i=0;i<2097152;i=i+1)rom[i]=0;
+     // Define the upstream unconnected input for simulation. This regression
+     // does not exercise DMA open-bus semantics; no board tie-off is assumed.
+     force dut.dma.dma_bus_unread=1'b0;
+   end
    $readmemh("rom.hex",rom);
    for(integer i=0;i<98304;i=i+1)ram[i]=0;
    q[1]=0;q[2]=0;q[3]=0;
@@ -45,7 +51,10 @@ module tb_gba_core;
      if(dut.cpu_en&&!dut.halt)begin
        trace_pc[trace_index%32]=dut.cpu.cmd_addr;trace_code[trace_index%32]=dut.cpu.cmd;trace_index=trace_index+1;
      end
-     if(pc==28'h174 || pc==28'h178)begin
+     // A normal SWI return at 0x170 prefetches 0x174/178. Fetch PC alone
+     // must not classify a pipelined return as an exception.
+     if((pc==28'h174 && dut.cpu.cpsr[4:0]==5'h1b) ||
+        (pc==28'h178 && dut.cpu.cpsr[4:0]==5'h11))begin
        $display("GBA_EXCEPTION pc=%h lr=%h und_lr=%h abt_lr=%h cpsr=%h sp=%h",pc,dut.cpu.re,dut.cpu.re_und,dut.cpu.re_abt,dut.cpu.cpsr,dut.cpu.rd);
        for(integer i=0;i<32;i=i+1)$display("GBA_TRACE pc=%h cmd=%h",trace_pc[(trace_index+i)%32],trace_code[(trace_index+i)%32]);
        $fatal(1,"unexpected GBA exception");
@@ -54,7 +63,7 @@ module tb_gba_core;
        $display("CPU_X cycle=%d pc=%h cmd=%h code=%h en=%b int=%b wait=%b hold=%b flags=%b%b%b%b rn=%h rm=%h cpsr_t=%b",cycles,pc,dut.cpu.cmd,dut.cpu.code,dut.cpu_en,dut.cpu.int_all,dut.cpu.wait_en,dut.cpu.hold_en,dut.cpu.cpsr_n,dut.cpu.cpsr_z,dut.cpu.cpsr_c,dut.cpu.cpsr_v,dut.cpu.rn,dut.cpu.code_rm,dut.cpu.cpsr_t);
        $fatal(1,"unknown ROM request");
      end
-     if((rd||wr)&&!pending)begin pending<=1;addr<=a;write<=wr;wd<=d;b<=be;p<=port;end
+     if((rd||wr)&&!pending&&!ready)begin pending<=1;addr<=a;write<=wr;wd<=d;b<=be;p<=port;end
      if(pending)begin
        if(!addr[23])value=rom[addr[20:0]];
        else begin
@@ -71,7 +80,14 @@ module tb_gba_core;
      end
      if(cycles%100000==0)$display("GBA_CORE_PROGRESS cycles=%d pc=%h on=%b tx=%d frames=%d pix=%d known=%d halt=%b line=%d gcycles=%d",cycles,pc,on,tx,frames,pix,known,dut.halt,dut.gpu.igba_gpu_timing.linecounter,dut.gpu.igba_gpu_timing.cycles_reg);
      if(cycles==30000 && tx==0)$fatal(1,"no external transactions");
-     if(($test$plusargs("performance") ? ram[65539][15:0]>=3 : game_frames==3) || cycles==3000000)begin
+     if($test$plusargs("intrwait"))begin
+       if(ram[0]===32'h600d600d)begin
+         if(ram[1]!==4 || ram[2]!==4)$fatal(1,"wrong IRQ/return count");
+         $display("GBA_INTRWAIT_PASS cycles=%0d returns=%0d irqs=%0d",cycles,ram[1],ram[2]);$finish;
+       end
+       if(ram[0]===32'hbad0bad0)$fatal(1,"IntrWait clobbered callee-saved registers");
+       if(cycles==2000000)$fatal(1,"BIOS IntrWait failed to return four times");
+     end else if(($test$plusargs("performance") ? ram[65539][15:0]>=3 : game_frames==3) || cycles==3000000)begin
        if($test$plusargs("performance"))begin
          $display("GBA_CPU_REFERENCE loops_per_visible_frame=%0d SRAM=%h %h %h %h",ram[65538][23:0],ram[65536],ram[65537],ram[65538],ram[65539]);
          if(ram[65536]!==32'h5653394b||ram[65538][23:0]==0||ram[65539][15:0]<3)$fatal(1,"performance mailbox missing");

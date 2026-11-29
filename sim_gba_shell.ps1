@@ -9,7 +9,7 @@ Copy-Item (Join-Path $root 'build/sim_system/sd_native_image.hex') $out
 Copy-Item (Join-Path $root 'build/sim_system/net.hex') $out
 Push-Location $out
 try {
- & "$VivadoBin/xvlog.bat" --relax -sv "$root/third_party/nestang/src/game_loader.v" "$root/rtl/sd_spi.sv" "$root/rtl/k9_system.sv" "$root/tests/sd_card_model.sv" "$root/tests/tb_system.sv"
+ & "$VivadoBin/xvlog.bat" --relax -sv "$root/third_party/nestang/src/game_loader.v" "$root/rtl/sd_spi.sv" "$root/rtl/k9_uart_pad.sv" "$root/rtl/k9_system.sv" "$root/tests/sd_card_model.sv" "$root/tests/tb_system.sv"
  if($LASTEXITCODE-ne 0){throw 'shell compile failed'}
  & "$VivadoBin/xelab.bat" --relax tb_gba_shell -s gba_shell -timescale 1ns/1ps
  if($LASTEXITCODE-ne 0){throw 'shell elaboration failed'}

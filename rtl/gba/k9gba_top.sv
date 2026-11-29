@@ -1,5 +1,6 @@
 module k9gba_top(
  input wire clk_25m,input wire [3:0]key_n,output wire [1:0]led,
+ input wire pad_uart_rx,
  output wire tmds_clk_p,tmds_clk_n,output wire [2:0]tmds_d_p,tmds_d_n,
  output wire sdram_clk,output wire [10:0]sdram_addr,output wire [1:0]sdram_ba,
  output wire sdram_ras_n,sdram_cas_n,sdram_we_n,inout wire [31:0]sdram_dq,
@@ -84,8 +85,9 @@ module k9gba_top(
    .flash_wp_n(flash_wp_n),.flash_hold_n(flash_hold_n),.op_go(fl_go),.op(fl_op),.addr(fl_addr),.rd_len(fl_len),
    .busy(),.done(fl_done),.info(fl_info),.rd_data(fl_rd),.rd_valid(fl_valid),.wr_idx(fl_idx),.wr_data(shell_wdata));
  k9_iprog iprog(.clk(clk),.go(iprog_go),.addr(iprog_addr),.raw_we(icap_we),.raw_idx(icap_idx),.raw_word(icap_word),.raw_n(icap_n));
- k9_system #(.CLK_HZ(66_666_667),.BUILD_ID(32'h6b0a0005),.CORE_TYPE(4),.MAX_ROM_BYTES(33554432)) system(
-   .clk(clk),.rst(rst),.key_n(key_n),.rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),
+ // v6 adds wireless UART input; source revision, not a sealed board release yet.
+ k9_system #(.CLK_HZ(66_666_667),.BUILD_ID(32'h6b0a0006),.CORE_TYPE(4),.MAX_ROM_BYTES(33554432)) system(
+   .clk(clk),.rst(rst),.key_n(key_n),.pad_uart_rx(pad_uart_rx),.rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),
    .tx_din(tx_data),.tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.eth_activity(1'b0),
    .sd_init_req(shell_sd_init),.sd_rd_req(shell_sd_rd),.sd_wr_req(shell_sd_wr),.sd_lba(shell_lba),
    .sd_ready(sd_ready),.sd_busy(sd_busy),.sd_done(sd_done),.sd_err(sd_error),.sd_err_code(8'd1),.sd_sdhc(sdhc),

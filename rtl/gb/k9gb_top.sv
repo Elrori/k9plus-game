@@ -10,6 +10,7 @@
 module k9gb_top (
     input  wire        clk_25m,
     input  wire [3:0]  key_n,
+    input  wire        pad_uart_rx,
     output wire [1:0]  led,
 
     output wire        tmds_clk_p,
@@ -283,7 +284,7 @@ module k9gb_top (
 
     k9_system #(.CLK_HZ(33_333_333), .BUILD_ID(`K9_BUILD_ID), .CORE_TYPE(8'd2),
                 .MAX_ROM_BYTES(4 * 1024 * 1024)) system (
-        .clk(clk), .rst(rst), .key_n,
+        .clk(clk), .rst(rst), .key_n, .pad_uart_rx,
         .rx_dout, .rx_empty, .rx_rd_en,
         .tx_din, .tx_wr_en, .tx_room, .tx_commit, .eth_activity,
         .sd_init_req, .sd_rd_req, .sd_wr_req, .sd_lba,

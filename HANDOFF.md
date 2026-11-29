@@ -2,6 +2,143 @@
 
 最后更新：2026-11-29。新接手的人先读本文件，再读 README.md 和 docs/PROTOCOL.md。
 
+## 最新：游戏中心默认固化包已接入 DOOM 修复（2026-11-29）
+
+- 用户要用游戏中心一键固化，已新建 build/releases/doom_fix_20261129_v1，
+  host/firmware_release.json 现选择该包。GBA 为实板验收的 6b0ad002；NES 6b0b9fcc、
+  GB/GBC 6b0ba2c3 和 ESP32-C3 1.0.1 文件复用旧 v2，哈希不变。
+- 新包 GBA BIT/BIN 配置载荷一致；额外离线打开其 routed.dcp 核验 UART N4/LVCMOS33/
+  上拉/两级同步器/输入不绕过同步器、零黑盒、IO DRC 通过，setup +0.274/hold +0.025ns。
+  独立来源哈希/封存记录和日志随包保留；不冒用 build/gba 的旧 accepted_build.json。
+- 默认与包内 manifest 逐字节一致，firmware.load_release() 完整三核校验通过。
+  固化模块18项、发布检查8项单元测试通过。旧 v2 包和 previous_firmware_release.json 保留。
+- 仅本地打包/切换，未连接/重配置/烧写板卡，也未改 SD。用户自己点击游戏中心固化。
+  重新打开固化窗口，确认 GBA 显示 6b0ad002；先保存、Esc 同步、停菜单。
+  之前章节“未切游戏中心包”描述的是当时诊断阶段，已由本节取代。
+
+## 最新：DOOM GBA 黑屏修复与实板第一关验收（2026-11-29）
+
+- 根因：HALT 只冻结 CPU，但内存模块仍重复接受 CPU 保持的请求，导致 BIOS
+  IntrWait 唤醒后丢失/错读标志，主循环不返回。旧板黑屏采样无新增 ROM miss/SD 暂停，
+  不是当时持续 SD 吞吐不足。scripts/prep_gba_src.py 仅门控内存入口 rom_en/ram_cen
+  与 ~halt，不停 DMA/GPU/定时器/IRQ，不改 ROM/BIOS/上游仓库。
+- tests/gba_intrwait.S + sim_gba_intrwait.ps1：完整渲染器/XPM，交替 SWI04/05 四次
+  返回/中断及 r4 保存检查 PASS（1601783 cycles）。修正 tb_gba_core.sv 将 SWI 正常
+  预取当异常的旧检查，并避免外存模型重复收请求。36 项 host、7 组平台及音频/SD 仿真 PASS。
+  DOOM CPU/MMIO 长仿真 1200 万周期正常结束，无 Fatal/ERROR；渲染器简化，非视频验收。
+- 已完整编译 plain 候选并临时 JTAG 加载到唯一 XC7A50T，BUILD_ID 6b0ad002；
+  setup +0.274ns、hold +0.025ns，IWRAM8/EEPROM2，无 ERROR/CRITICAL WARNING。
+  build/doom_diagnosis/plain/k9gba.bit SHA256
+  796fb60d47c784c10d0eb829e221f27753336b8bea427f812b6881384fc10767。
+  先前 candidate/minimal/ECO 失败镜像未部署，不要混用。
+- 实板 DOOM 标题/菜单/第一关正常，右转与开枪有响应，弹药50→49；framebuffer证据
+  build/doom_diagnosis/board/doom_*。ESC 等效菜单协议暂停/恢复及外存停止/继续 PASS。
+  马里奥标题/START、宝可梦从原档进入未白镇地图 PASS，非全流程兼容/听感验收。
+- 四份 SAV 在 saves_before_jtag 与 saves_after_regression 的内容哈希/目录记录/簇链及
+  MBR 完全一致；宝可梦 generation3/4 外层CRC及各28个游戏段有效。未新建/覆盖存档。
+  RTC提示仍在，宝可梦切标题时 audio_underruns 有增加，不声称音频完全正常。
+- 未固化 Flash、未切游戏中心发布包；正式 build/gba/k9gba.bit 及其封存检查仍保持原样。
+  当前修复只在易失 JTAG 配置中，掉电/重新配置/跨核再回 GBA 可能恢复旧版。
+  详见 docs/GBA_DOOM_DEBUG.md；正式发布需另走封存、打包、固化流程。
+
+## 最新：ESP32-C3 独立供电控制台调度修复1.0.1（2026-11-29）
+
+- 用户反馈电脑USB供电能连手柄，充电器不能。已确认源码缺陷：IDF5.5.2 USB VFS
+  无主机SOF时read立即返回-1；优先级2的REPL在linenoise返回NULL后无休眠重试，
+  会饿死优先级1的BTstack主任务。C3单核、USB控制台开启，和现象吻合。
+- 新增firmware/esp32_pad/main/k9_console.c/h，在项目内覆盖linenoise弱读取初始化
+  钩子；错误/EOF时休眠20ms且至少1 tick，成功读取直接透传。钩子在控制台任务启动前
+  安装，覆盖无主机冷启动，保留USB日志/命令及GPIO4 UART，不改SDK/Bluepad32。
+- 应用版本1.0.1，683072bytes，完整编译成功；ELF/map确认强钩子来自k9_console.c，
+  SDK弱实现被丢弃。SHA256 8fe0451d609baafda552fb4874dfc7f728533f9bfa290cd8b57df8f5f6219dd4。
+- tests/test_pad_console.py用生产C源码+MSVC原生桩验证1000次断连错误、EOF、正数读取
+  恢复、最少1 tick、初始化hook与fcntl失败路径PASS；发布日志门槛8项及git diff --check PASS。
+- 新建独立发布包build/releases/wireless_20261129_v2并激活；三核FPGA镜像复用已验收
+  版本、GBA seal/check通过。未重新编译或写FPGA/SD，旧v1包保留。
+- 已用scripts/flash_esp32_pad.ps1 -Flash -Port COM7烧录同一C3（MAC尾7b:bc），
+  bootloader/应用/分区表三次Hash verified及K9_ESP32_FLASH_PASS。烧前后0x9000起
+  0x6000字节NVS备份哈希一致，配对信息未擦除。证据build/esp32_headless_20261129/。
+- USB下34秒两次list_devices保持Xbox在线；另执行restart，日志确认板上App version
+  1.0.1并自动重连到玩家1。该次首轮加密失败/0x3e后自动重试成功，未清配对；
+  保留原始日志restart_usb.log，不声称每次首次连接都成功。观察无panic/watchdog。
+- 物理充电器供电/断电冷启动尚未验收，需用户将C3拔离电脑后用充电器测试。
+  不将USB复位或原生桩测试等同于充电器实测；也未验证FPGA接线与游戏按键。
+
+## ESP32-C3 SuperMini 实际烧录与 Xbox 连接（2026-11-29，1.0.0阶段记录）
+
+- 用户表示已通过游戏中心固化FPGA；本轮未独立核验FPGA版本，也未写FPGA/JTAG/SD。
+- 实际设备COM7，USB 303A:1001，ESP32-C3 QFN32 rev0.4，4MB XMC Flash，
+  MAC 3c:0d:0d:57:7b:bc。先备份完整4MiB原Flash至build/esp32_flash_20261129_124419/
+  original_flash_4mb.bin，SHA256 9a4b8a001b605d24bac52dfb157656d1f16ef8a06726842cd546046466378daa。
+- 使用scripts/flash_esp32_pad.ps1 -Flash -Port COM7烧录wireless_20261129_v1发布包；
+  本地SHA校验通过，bootloader/应用/分区表三次写后Hash verified，命令返回0并输出
+  K9_ESP32_FLASH_PASS（该Write-Host标记不在Tee记录内，实际写后校验在flash.log）。
+  应用1.0.0，683008bytes，SHA256 381c1aef2e7549df5d93021518cffd0647d366312dec2d432be069482ab68322。
+- 首次硬复位后USB无响应，经esptool --after watchdog_reset read_mac及USB线状态释放后
+  启动正常；USB日志确认ESP-IDF5.5.2、Bluepad32 5.0.0-beta1、K9 UART gamepad及BLE scan。
+- 实际自动连接到Microsoft 045e:0b13 Xbox手柄，固件5.13.3143.0；重加密成功、
+  HID service status=0、Device setup complete、K9: player 1 connected，list_devices确认BLE连接。
+  这是本设备实际连接结果，不将上游建议的v5.15+当作本次必要条件，也不保证其他旧固件。
+- 发现发布镜像运行时管理BLE service默认开启；通过控制台ble_service_enable 0持久关闭
+  非必需开放管理服务，查询bp.ble.svc_en=0、bp.ble.enabled=true，手柄连接保留。未清配对/NVS。
+  启动有一次经典蓝牙event-filter命令0x0c05 status1，之后BLE HID连接成功；未据此改依赖。
+- 最后31秒观察无panic/重启循环；证据startup_after_reset.log、runtime_usb.log、
+  final_runtime_usb.log及flash.log在上述备份目录。串口已释放。尚未实测GPIO4 UART波形、
+  FPGA接线/按键/HDMI实玩，不将BLE连接成功等同全链路验收。
+
+## 无线三核完整编译与发布准备（2026-11-29，阶段记录：当时未烧板）
+
+- 用户要求把FPGA都编译好、准备做全。本轮已完成三核综合/布局布线/BIT/BIN，
+  NES 6b0b9fcc：setup +1.391ns、hold +0.024ns；GB/GBC 6b0ba2c3：+1.650/+0.012ns；
+  GBA 6b0a0006：+0.098/+0.010ns，29280 LUT、73.5/75 BRAM、47DSP。
+- GBA初始因slice打包差24片失败；几种控制集/布局/面积方案实测无效后撤回，最终
+  implement_gba.tcl仅新增opt_design -aggressive_remap，未改功能RTL/时钟/内存结构，
+  未放宽时序或资源门槛。最终GBA seal/check PASS，bit SHA256
+  8944fb5297a6ad496c901b773839e974b1da62ae175be9e1e3be321b4fcf3161。
+- 三核routed检查均确认UART N4/LVCMOS33/上拉/两级ASYNC_REG、输入只到首级、
+  零未解析黑盒、setup/hold非负，NSTD-1/UCIO-1零违规。GB日志的125条
+  Synth8-5799三态转换和2条分阶段OOC Project1-486与旧accepted日志数量/类型相同；
+  原日志未压低严重度，最终网表无黑盒且BIT生成通过。不声称三核零警告。
+- 发布包build/releases/wireless_20261129_v1/含三核BIT/BIN、原日志/报告/哈希、C3
+  应用/bootloader/分区表/地址表及许可。host/firmware_release.json已选此独立目录，
+  游戏中心下一次固化会使用新版；这不表示板内已更新。本轮无JTAG/Flash/SD/ESP写入。
+- 旧版完整本地镜像及GBA frozen/seal在build/pre_wireless_release_20261129/；
+  rollback_release.json已验证可独立定位旧NES6b0a99a6/GB6b0a9cfa/GBA6b0a0005镜像。
+- build.ps1新增-Core gba/all；scripts/prepare_wireless.ps1一键编译/验收/打包/选择
+  （不烧录）。scripts/flash_esp32_pad.ps1默认检查当前包，显式-Flash -Port才烧C3，
+  不重编译。C3重编译及image_info校验通过，应用SHA与上一节相同。
+- 固化bootstrap改为传入通过manifest校验的NES镜像路径，避免未来重编译临时文件
+  影响独立发布包；新增2项回归。UART/无线system/GBA shell仿真和映射回归PASS，
+  host/GUI/FAT32/native离线回归PASS，发布日志门槛8项PASS。完整准备入口由分步实跑验证，
+  未再次重复整套长时编译。硬件接线、BLE配对/重连、HDMI实玩仍待ESP连接后验收。
+
+以下为本轮之前的阶段记录，若冲突以上节为准。
+
+## 最新：Bluepad32无线手柄软件（2026-11-29，未接线）
+
+- 用户要求ESP32-C3 Mini通过BLE连2020 Xbox手柄，再UART输入到四机型；优先直接使用Bluepad32。
+  新增firmware/esp32_pad，固定上游d49ff7a（5.0.0-beta1）及BTstack子模块/patch；IDF5.5.2。
+  上游列出C3 BLE支持、Xbox1914固件v5.15+。用户硬件未接，不能声称已配对或实际可玩。
+- FPGA新增rtl/k9_uart_pad.sv，115200 8N1，10字节CRC8状态帧，10ms心跳、250ms有效帧超时，
+  两玩家原子更新、菜单独立bit12；共享壳OR以太网输入，三核top均接入。Share=ESC，
+  View+Menu长按0.5秒备用；保留网络键盘输入。默认C3 TX GPIO4→扩展exter_io2[0]/FPGA N4，
+  内部上拉。N4不是排针序号；接线前核对H1物理位置，避免板载USB-UART R16冲突。
+- UART仿真三时钟+波特偏差、CRC/断帧/停止位/超时通过；真实UART位流菜单/双路合并/
+  长按/超时系统仿真通过，GBA Share保持游戏和flush屏障通过。C真实Bluepad32头文件映射测试通过。
+  UART独立综合120/150/143 LUT、0BRAM、0DSP；不是完整布局布线结果。
+  NES、GB/GBC、GBA完整顶层RTL展开检查均PASS；不等同于三核布局布线或实板验收。
+- C3完整交叉编译出build/esp32_pad/k9_wireless_pad.bin，683008bytes，SHA256
+  381c1aef2e7549df5d93021518cffd0647d366312dec2d432be069482ab68322，连续重复编译通过。
+  最后审查补齐Bluepad32必需的connected/oob回调，避免扫描/连接时NULL调用；镜像已包含。
+  scripts/build_esp32_pad.ps1默认只编译，-Flash -Port才烧ESP。未写本轮FPGA/JTAG/Flash/SD。
+- GBA源码BUILD_ID预留6b0a0006。旧accepted_build/firmware_release未改；源码hash变化导致
+  GBA旧seal校验失败是正确保护，不可重封旧bit来绕过。新三核位流仍须完整生成和实板验收。
+- 上一轮已将GBA6b0a0005真正写Flash0x800000（下节历史“仅JTAG”文字已过时）；NES6b0a99a6、
+  GB6b0a9cfa未改，三核Flash启动验证及SAV/目录/MBR核对通过，未物理断电测试。
+  证据build/flash_deploy_20261129_1020/。固化GUI相关原有未提交文件已保留，本轮未改其逻辑。
+- 使用/协议/默认键位/接线风险/测试命令详见docs/WIRELESS_PAD.md。本轮没有继续修复
+  用户暂缓的“游戏保存马上ESC”问题，也不将新增Share菜单键宣称为该问题修复。
+
 ## 最新：连续读加载、绿宝石真实保存/恢复验收（2026-11-29）
 
 - 新6b0a0005仅JTAG，两次重配验收；未写Flash，Flash仍6b0a0003。断电或从Flash

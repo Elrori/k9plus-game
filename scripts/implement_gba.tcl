@@ -2,6 +2,8 @@
 # Prevent automatic BRAM power-enable replication on the nearly full Artix.
 opt_design -directive NoBramPowerOpt
 opt_design -remap -control_set_merge
+# Improve LUT packing without BRAM power replication or functional RTL changes.
+opt_design -aggressive_remap
 report_utilization -file [file join $out utilization_opt.rpt]
 report_control_sets -verbose -file [file join $out control_sets_opt.rpt]
 set iwram_cells [get_cells -hier -filter {NAME =~ *mem/iwram/* && REF_NAME =~ RAMB*}]

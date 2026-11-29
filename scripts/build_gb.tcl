@@ -58,6 +58,7 @@ read_verilog -sv [list \
     rtl/rgmii_tx.sv \
     rtl/k9_axis_register.sv \
     rtl/k9_eth.sv \
+    rtl/k9_uart_pad.sv \
     rtl/k9_system.sv \
     rtl/gb/gb_rams.sv \
     rtl/gb/sdram_gb.sv \

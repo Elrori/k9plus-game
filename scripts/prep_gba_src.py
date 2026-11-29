@@ -38,6 +38,18 @@ for f in list(out.glob('*.v')) + list(out.glob('*.sv')):
         t = t.replace(".clk(clk16), .resetn(resetn), .ce(1'b1),", ".clk(clk16), .resetn(resetn), .ce(1'b1), .backup_type(backup_type),")
         t = t.replace('wire [proc_buswidth-1:0] gb_bus_dout;',
                       'wire [proc_buswidth-1:0] gb_bus_dout;\nassign debug_pc = rom_addr;')
+        # HALT stops CPU retirement, not GPU/timers/DMA/IRQ. Its pending
+        # instruction/data request must also stop at the memory boundary.
+        # Otherwise memory repeatedly consumes a request while CPU is frozen,
+        # losing the post-HALT load on wake (BIOS IntrWait/SWI04/SWI05).
+        for old, new in (
+            ('.rom_en(rom_en), .rom_addr(rom_addr), .rom_data(rom_data), .thumb(thumb), .cpu_en(cpu_en),',
+             '.rom_en(rom_en & ~halt), .rom_addr(rom_addr), .rom_data(rom_data), .thumb(thumb), .cpu_en(cpu_en),'),
+            ('.ram_cen(ram_cen), .ram_wen(ram_wen), .ram_addr(ram_addr), .ram_rdata(ram_rdata),',
+             '.ram_cen(ram_cen & ~halt), .ram_wen(ram_wen), .ram_addr(ram_addr), .ram_rdata(ram_rdata),'),
+        ):
+            assert t.count(old) == 1, old
+            t = t.replace(old, new)
     # Replace wired internal tri-states by a hierarchical explicit OR mux.
     # Read enables already decode mutually exclusive MMIO addresses upstream.
     terms = []

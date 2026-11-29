@@ -7,6 +7,12 @@ create_clock -name board_clk_25m -period 40.000 [get_ports clk_25m]
 # CLOCK_DEDICATED_ROUTE BACKBONE is applied after synthesis in build.tcl.
 
 # Base board keys (active low) and core board LEDs.
+# XI050CD all_test/src/top.xdc: exter_io2[0] = N4, TF-side expansion H1.
+# Use expansion rather than R16 (board USB-UART RX: possible TX contention).
+# Pull up while the ESP32 is absent; input is 3.3V only.
+set_property -dict {PACKAGE_PIN N4 IOSTANDARD LVCMOS33 PULLUP TRUE} [get_ports pad_uart_rx]
+set_false_path -from [get_ports pad_uart_rx]
+
 set_property PACKAGE_PIN V18 [get_ports {key_n[0]}]
 set_property PACKAGE_PIN V19 [get_ports {key_n[1]}]
 set_property PACKAGE_PIN U18 [get_ports {key_n[2]}]

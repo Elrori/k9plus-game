@@ -23,6 +23,7 @@ module k9_system #(
     input  wire        clk,
     input  wire        rst,
     input  wire [3:0]  key_n,
+    input  wire        pad_uart_rx,
 
     // Ethernet FIFOs
     input  wire [9:0]  rx_dout,
@@ -440,6 +441,15 @@ module k9_system #(
 
     // input
     logic [11:0] joy_net1, joy_net2;
+    wire [11:0] joy_uart1, joy_uart2;
+    wire uart_menu;
+    logic uart_menu_prev;
+    k9_uart_pad #(.CLK_HZ(CLK_HZ)) wireless_pad (
+        .clk, .rst, .rx(pad_uart_rx), .joy1(joy_uart1), .joy2(joy_uart2),
+        .menu(uart_menu), .connected()
+    );
+    wire [11:0] joy_all1 = joy_net1 | joy_uart1;
+    wire [11:0] joy_all2 = joy_net2 | joy_uart2;
     logic [24:0] pad_timer;
     logic [15:0] key_div;
     logic [3:0]  key_s0, key_s1, keys;
@@ -463,11 +473,11 @@ module k9_system #(
     logic [25:0] sec_div;
 
     wire [11:0] key_joy = {2'b00, 2'b00, 2'b00, keys[2], keys[1], 2'b00, keys[0], keys[3]};
-    wire [11:0] mb = joy_net1 | key_joy;
+    wire [11:0] mb = joy_all1 | key_joy;
     wire [11:0] pressed = mb & ~mb_prev;
 
-    assign joy1 = menu_on ? 12'd0 : joy_net1;
-    assign joy2 = menu_on ? 12'd0 : joy_net2;
+    assign joy1 = menu_on ? 12'd0 : joy_all1;
+    assign joy2 = menu_on ? 12'd0 : joy_all2;
     assign nes_run = game_valid && !hold_nes && !mem_active;
     assign ext_load_req = CORE_TYPE == 4 && state == ST_EXT_LOAD;
     assign ext_rom_cluster=rom_lba; assign ext_rom_size=rom_size;
@@ -503,8 +513,8 @@ module k9_system #(
             16: status_byte = mapper_flags[39:32]; 17: status_byte = mapper_flags[47:40];
             18: status_byte = mapper_flags[55:48]; 19: status_byte = mapper_flags[63:56];
             20: status_byte = phase[7:0];       21: status_byte = phase[15:8];
-            22: status_byte = joy_net1[7:0];    23: status_byte = {4'd0, joy_net1[11:8]};
-            24: status_byte = joy_net2[7:0];    25: status_byte = {4'd0, joy_net2[11:8]};
+            22: status_byte = joy_all1[7:0];    23: status_byte = {4'd0, joy_all1[11:8]};
+            24: status_byte = joy_all2[7:0];    25: status_byte = {4'd0, joy_all2[11:8]};
             26: status_byte = rx_good_cnt[7:0]; 27: status_byte = rx_good_cnt[15:8];
             28: status_byte = rx_bad_cnt[7:0];  29: status_byte = rx_bad_cnt[15:8];
             30: status_byte = BUILD_ID[7:0];    31: status_byte = BUILD_ID[15:8];
@@ -588,6 +598,7 @@ module k9_system #(
             ev_sel <= 0;
             joy_net1 <= 0;
             joy_net2 <= 0;
+            uart_menu_prev <= 0;
             pad_timer <= 0;
             mb_prev <= 0;
             ev_up <= 0; ev_down <= 0; ev_left <= 0; ev_right <= 0;
@@ -627,6 +638,7 @@ module k9_system #(
             end else pad_timer <= pad_timer + 1'b1;
 
             mb_prev <= mb;
+            uart_menu_prev <= uart_menu;
             keys_prev <= keys;
             if (menu_on) begin
                 if (pressed[7:4] != 0) rep_timer <= 0;
@@ -650,11 +662,12 @@ module k9_system #(
             end else begin
                 ev_up <= 0; ev_down <= 0; ev_left <= 0; ev_right <= 0;
                 ev_a <= 0; ev_b <= 0; ev_sel <= 0;
-                if (joy_net1[2] && joy_net1[3]) begin
+                if (joy_all1[2] && joy_all1[3]) begin
                     if (hot_timer == 25'(CLK_HZ / 2)) ev_menu <= 1;
                     else hot_timer <= hot_timer + 1'b1;
                 end else hot_timer <= 0;
                 if (keys[0] && !keys_prev[0]) ev_menu <= 1;
+                if (uart_menu && !uart_menu_prev) ev_menu <= 1;
             end
 
             fl_go <= 0;

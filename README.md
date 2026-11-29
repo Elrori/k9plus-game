@@ -6,6 +6,14 @@
 - NES 位流位于 Flash `0x000000`，GB/GBC 位流位于 `0x400000`，GBA 位于 `0x800000`。默认从 Flash 进入 NES 菜单，选游戏会自动切换对应核心并加载。
 - 三个位流直接扫描 FAT32 SD 卡根目录下的 `rom` 文件夹，支持原始 `.nes`、`.gb`、`.gbc` 和 `.gba` 文件，普通文件复制即可导入，无需打包。以太网用于手柄、游戏管理和调试。没有 `rom` 文件夹时菜单仍可使用；上位机首次导入自动创建，也兼容旧 `K9NES.LIB`。
 
+## 无线手柄软件（2026-11-29）
+
+无线手柄软件：新增 ESP32-C3 Mini / Bluepad32 → UART 输入，接入三核共享菜单与
+NES/GB/GBC/GBA游戏，保留网口输入。三核完整编译/布局布线及时序检查已通过，
+发布包在 build/releases/wireless_20261129_v1，游戏中心固化已选择新版；尚未烧板。
+ESP尚未接线，蓝牙与新位流未实板验收。
+编译、按键和接线边界见 [无线手柄](docs/WIRELESS_PAD.md)。
+
 ## GBA持久存档与正式菜单（2026-11-28）
 
 - 新版三核已写入板载Flash；GBA `6b0a0003` 接入四系统目录与自动切核，电脑无需上传ROM映射。
@@ -112,6 +120,9 @@ python host\k9game.py load "D:\roms\Super Mario Bros (World).nes" --pad
 ```powershell
 .\build.ps1 -Core nes
 .\build.ps1 -Core gb
+.\build.ps1 -Core gba
+# 一次编译三个核心，不烧录硬件
+.\build.ps1 -Core all
 .\program.ps1
 ```
 
