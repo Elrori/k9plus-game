@@ -13,7 +13,8 @@ module sd_spi #(
     parameter int FAST_HALF = 1,
     // Optional asymmetric fast clock. SPI mode 0 samples MISO at the rising
     // edge: preserve LOW time after the card changes data at the falling edge.
-    parameter int FAST_LOW = FAST_HALF
+    parameter int FAST_LOW = FAST_HALF,
+    parameter bit MULTI_READ = 0
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -38,7 +39,11 @@ module sd_spi #(
     output logic [7:0] rd_data,
     output logic       rd_valid,
     output logic [8:0] wr_addr,
-    input  wire  [7:0] wr_data
+    input  wire  [7:0] wr_data,
+    // Pause SCK between burst blocks until the consumer drains its buffer.
+    input wire [7:0] rd_blocks,
+    input wire rd_next,
+    output logic rd_block_done = 0
 );
     // -------------------------------------------------------------------
     // Byte engine, SPI mode 0, MSB first.
@@ -112,7 +117,8 @@ module sd_spi #(
         S_WR_RESP, S_WR_BUSY,
         S_RELEASE, S_FINISH, S_FAIL,
         // command sender
-        S_TX_PRE, S_TX_BYTES, S_TX_RESP
+        S_TX_PRE, S_TX_BYTES, S_TX_RESP,
+        S_RD_HOLD, S_STOP_CMD, S_STOP_STUFF, S_STOP_R1, S_STOP_BUSY
     } state_t;
     state_t state = S_IDLE, ret_state = S_IDLE;
 
@@ -130,6 +136,8 @@ module sd_spi #(
     logic        op_init, op_read;
     logic [1:0]  wr_wait;
     logic [7:0]  fail_code;
+    logic multi = 0, stopping = 0;
+    logic [7:0] blocks_left = 0;
 
     wire [31:0] block_arg = sdhc ? lba_q : {lba_q[22:0], 9'd0};
 
@@ -137,6 +145,7 @@ module sd_spi #(
         spi_go <= 0;
         done <= 0;
         rd_valid <= 0;
+        rd_block_done <= 0;
         if (rst) begin
             state <= S_IDLE;
             in_flight <= 0;
@@ -146,6 +155,7 @@ module sd_spi #(
             err_code <= 0;
             sdhc <= 0;
             fast <= 0;
+            multi <= 0; stopping <= 0;
             sd_cs_n <= 1;
         end else begin
             case (state)
@@ -171,6 +181,9 @@ module sd_spi #(
                         op_init <= 0;
                         op_read <= rd_req;
                         lba_q <= lba;
+                        multi <= MULTI_READ && rd_req && rd_blocks > 1;
+                        blocks_left <= MULTI_READ && rd_blocks > 1 ? rd_blocks : 1;
+                        stopping <= 0;
                         state <= rd_req ? S_RD_CMD : S_WR_CMD;
                     end
                 end
@@ -266,7 +279,7 @@ module sd_spi #(
                 end
 
                 // ------------------------------- read
-                S_RD_CMD: begin cmd_frame <= {2'b01, 6'd17, block_arg, 8'hff}; ret_state <= S_RD_R1; state <= S_TX_PRE; end
+                S_RD_CMD: begin cmd_frame <= {2'b01, (multi ? 6'd18 : 6'd17), block_arg, 8'hff}; ret_state <= S_RD_R1; state <= S_TX_PRE; end
                 S_RD_R1: begin
                     wait_cnt <= 0;
                     if (r1 == 8'h00) state <= S_RD_TOKEN;
@@ -301,7 +314,35 @@ module sd_spi #(
                     end else if (spi_done) begin
                         in_flight <= 0;
                         byte_cnt <= byte_cnt + 1'b1;
-                        if (byte_cnt == 1) state <= S_RELEASE;
+                        if (byte_cnt == 1) begin
+                            rd_block_done <= 1;
+                            if (!multi) state <= S_RELEASE;
+                            else if (blocks_left == 1) state <= S_STOP_CMD;
+                            else begin blocks_left <= blocks_left - 1'b1; state <= S_RD_HOLD; end
+                        end
+                    end
+                end
+                S_RD_HOLD: if (rd_next) begin wait_cnt <= 0; state <= S_RD_TOKEN; end
+                // CMD12 has a stuff byte before R1 and no leading 0xff.
+                S_STOP_CMD: begin
+                    cmd_frame <= {2'b01, 6'd12, 32'd0, 8'hff};
+                    cmd_idx <= 0; stopping <= 1; ret_state <= S_STOP_R1;
+                    state <= S_TX_BYTES;
+                end
+                S_STOP_STUFF: begin
+                    if (!in_flight) begin spi_tx <= 8'hff; spi_go <= 1; in_flight <= 1; end
+                    else if (spi_done) begin in_flight <= 0; resp_tries <= 0; state <= S_TX_RESP; end
+                end
+                S_STOP_R1: begin
+                    if (r1 != 0) begin fail_code <= 8'h23; state <= S_FAIL; end
+                    else begin wait_cnt <= 0; state <= S_STOP_BUSY; end
+                end
+                S_STOP_BUSY: begin
+                    if (!in_flight) begin spi_tx <= 8'hff; spi_go <= 1; in_flight <= 1; end
+                    else if (spi_done) begin
+                        in_flight <= 0; wait_cnt <= wait_cnt + 1'b1;
+                        if (spi_rx == 8'hff) begin multi <= 0; state <= S_RELEASE; end
+                        else if (&wait_cnt) begin fail_code <= 8'h24; state <= S_FAIL; end
                     end
                 end
 
@@ -414,7 +455,7 @@ module sd_spi #(
                         cmd_frame <= {cmd_frame[39:0], 8'hff};
                         cmd_idx <= cmd_idx + 1'b1;
                         resp_tries <= 0;
-                        if (cmd_idx == 5) state <= S_TX_RESP;
+                        if (cmd_idx == 5) state <= stopping ? S_STOP_STUFF : S_TX_RESP;
                     end
                 end
                 S_TX_RESP: begin

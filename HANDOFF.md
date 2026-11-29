@@ -1,6 +1,41 @@
 # 交接单（HANDOFF）
 
-最后更新：2026-11-28。新接手的人先读本文件，再读 README.md 和 docs/PROTOCOL.md。
+最后更新：2026-11-29。新接手的人先读本文件，再读 README.md 和 docs/PROTOCOL.md。
+
+## 最新：连续读加载、绿宝石真实保存/恢复验收（2026-11-29）
+
+- 新6b0a0005仅JTAG，两次重配验收；未写Flash，Flash仍6b0a0003。断电或从Flash
+  自动切回GBA会回到旧固件。前版6b0a0004镜像备份build/gba_preburst_20261129。
+- 启动ROM扫描改簇内CMD18连续读、CMD12停止，跨簇仍沿FAT链；消费者排空单扇区
+  buffer才继续，不增BRAM。CRC/头部/backup签名改收字节时计算，去掉二次串行扫描。
+  SPI仍22.222MHz（高15ns/低30ns），运行期cache miss仍单块CMD17，NES/GB默认不变。
+- 同一32MiB pokemon-emerald-cn：SELECT到运行29.891/29.922秒→15.359秒，重配后
+  再测仍15.359秒，约缩短49%。保留全文件CRC A4BB8693及原SAV身份；不是秒开，
+  仍须全读32MiB以校验内容。证据build/gba/burst_acceptance/latency_burst_v1*.json。
+- setup/hold +0.492/+0.021ns，29327 LUT、73.5/75 BRAM、47 DSP；manifest通过。
+  bit SHA256 fb5ad0661ae9faec69b1c9c6c0f9b1d0a0a9ee6e76f827471d84768f744ba777。
+- 用户反馈绿宝石保存异常，本轮未复现，未声称已找到/修复存档RTL根因。测试前全部SAV
+  已备份，初始A4BB8693.SAV容器generation1有效但两份payload全FF，无游戏进度。
+  旧版实际新游戏→游戏内保存→ESC产生generation2；新版覆盖保存完成第二次确认后
+  产生generation3，游戏内部counter1→2。每次JTAG重配后都能识别继续游戏，
+  第二次时间0:04，并已进入原家中场景（emerald_restored_playing3.png）。
+- 最新128KiB payload与重配恢复后的RAM逐字节相同；两份K9快照CRC有效，最新payload
+  28个游戏分段checksum全正确（两组各14段），两FAT的17簇链一致。最终MBR、14条
+  目录项/尺寸/簇链均未变，除本轮有意测试的Emerald SAV外其他SAV全文SHA均未变。
+  证据burst_acceptance/preflight、old_game_saved、new_game_saved、final及final_verification.json。
+- 初次空档原因未确定，不认定用户误操作。ESC只同步卡带RAM，不代替游戏内保存/
+  即时状态；游戏内需完成保存全部确认（已有记录时还有覆盖确认）再ESC等待同步。
+  “内置电池耗尽”是RTC未实现提示，不等于坏档。GUI已澄清提示并新增状态文案测试。
+- 实板32MiB cache196584次比较零错、30.672秒、16/16暂停重启PASS。
+  native loader6checks（含碎片链/多块/部分末扇区/CRC/32MiB计数）、4类save_store各15checks，
+  audio真实SPI三时钟/18ns MISO延迟/CMD18背压/CMD12后单读/CMD24写回及APU8项、
+  platform、完整system（旧库/native/empty/missing/limit/bad-chain/oversize）全部PASS。
+  host36项和GUI（含4种保存状态文案）收尾复跑PASS，git diff --check及manifest通过。
+  未物理断电，未认证更多卡型；本轮未修改第三方tracked源码。
+- 收尾GBA菜单暂停可继续：dirty=false、save_active=false、save_error=0、fault=false、
+  generation3。未执行固件Flash发布，不要把JTAG验收等同于已持久安装。
+
+以下为此前阶段记录，若冲突以上节为准。
 
 ## 最新：绿宝石里程碑、加载/音频修复已JTAG验收（2026-11-28）
 

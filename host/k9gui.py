@@ -386,7 +386,7 @@ class K9App:
         self.pad.bind("<FocusIn>", lambda _: self.update_pad())
         ttk.Label(right, textvariable=self.pad_label, wraplength=285, foreground=self.BLUE, font=("Microsoft YaHei UI", 9)).pack(anchor="w", pady=8)
         ttk.Checkbutton(right, text="启用键盘手柄（仅区域获得焦点时）", variable=self.pad_enabled, command=self.update_pad).pack(anchor="w")
-        ttk.Label(right, text="方向键：十字键    X / Z：A / B\nQ / E：GBA L / R   S / A：NES 连发\nEnter：START    空格 / 右 Shift：SELECT\nEsc：菜单（正式固件暂停续玩）  F5：复位\n退出前先按 Esc，等待存档完成后再断电。\n旧实验固件仅停止/重启，无持久存档。", justify="left", foreground="#526278", font=("Microsoft YaHei UI", 9)).pack(anchor="w", pady=12)
+        ttk.Label(right, text="方向键：十字键    X / Z：A / B\nQ / E：GBA L / R   S / A：NES 连发\nEnter：START    空格 / 右 Shift：SELECT\nEsc：菜单（正式固件暂停续玩）  F5：复位\n先在游戏内保存并完成全部确认，再按 Esc\n等待 SD 同步后断电；Esc 不是即时存档。\n宝可梦的“电池耗尽”是时钟提示，不等于坏档。\n旧实验固件仅停止/重启，无持久存档。", justify="left", foreground="#526278", font=("Microsoft YaHei UI", 9)).pack(anchor="w", pady=12)
         controls = ttk.Frame(right); controls.pack(fill="x")
         self.menu_button = self._button(controls, "板上菜单", lambda: self.submit("menu"))
         self.menu_button.pack(side="left", padx=(0, 6))
@@ -601,9 +601,9 @@ class K9App:
                 elif value['save_active']:
                     self.task.set("存档写入并校验中 · 请勿断电")
                 elif value['dirty']:
-                    self.task.set("有未保存进度 · Esc 菜单保存")
+                    self.task.set("卡带数据尚未写入 SD · 游戏内保存完成后按 Esc 同步")
                 else:
-                    self.task.set(f"存档已同步 · 第 {value['save_generation']} 版")
+                    self.task.set(f"卡带数据已同步 SD · 第 {value['save_generation']} 版（进度须先在游戏内保存）")
             elif event == "log":
                 self.append_log(value)
             elif event == "done":

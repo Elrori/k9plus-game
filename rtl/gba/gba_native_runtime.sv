@@ -1,6 +1,6 @@
 // Native FAT loader / debug endpoint. SD and SDRAM run while GBA is paused.
 // The shell owns Ethernet/menu/multiboot; this engine owns cartridge lifetime.
-module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0004)(
+module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0005)(
  input wire clk,rst,load_req,menu_on,paused,mem_busy,fault,quiescent,flush_req,
  output wire flush_done,
  input wire [31:0]rom_cluster,file_size,fat_lba,fat_size,data_lba,data_end,rom_dir,last_cluster,
@@ -12,6 +12,7 @@ module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0004)(
  output wire [20:0]host_addr,output wire [31:0]host_wdata,
  output wire [3:0]host_strb,input wire host_done,input wire [31:0]host_rdata,
  output wire sd_read,sd_write,output wire [31:0]sd_lba,
+ output wire [7:0]sd_blocks,output wire sd_next,input wire sd_block_done,
  input wire sd_ready,sd_busy,sd_done,sd_error,sd_valid,input wire [7:0]sd_data,
  input wire [8:0]sd_waddr,output wire [7:0]sd_wdata,
  input wire cmd_req,input wire [7:0]cmd,input wire [31:0]arg0,arg1,
@@ -29,10 +30,16 @@ module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0004)(
    CARD=12,CARD_WAIT=13,PREP_SAVE=14,WAIT_SAVE=15,START=16,LOAD_ACK=17,
    COMMAND=18,CMD_READ=19,CMD_READ_WAIT=20,CMD_STORE=21,CMD_ACK=22,
    SCREEN=23,SCREEN_WAIT=24,SCREEN_HIGH=25,PACK_READ=26,PACK_WAIT=27,
-   PACK_BYTE=28,PACK_WORD=29,PACK_WORD_WAIT=30,STOP_WAIT=31,FAIL=32,MAP_ACK=33,WORD_ACK=34;
+   PACK_BYTE=28,PACK_WORD=29,PACK_WORD_WAIT=30,STOP_WAIT=31,FAIL=32,MAP_ACK=33,WORD_ACK=34,BURST_NEXT=35,BURST_WAIT=36;
  reg [5:0]state=IDLE,ret=IDLE;
  reg [31:0]cluster,sector_no,offset=0,total=0,card_lba,rom_crc=32'hffffffff;
  reg [7:0]cluster_sector=0;reg [9:0]i=0,read_count=0;
+ reg [15:0]burst_left=0;reg [7:0]card_blocks=1;
+ reg rom_read=0;
+ reg [16:0]load_sectors=0;
+ wire [16:0]sectors_left=load_sectors-{1'b0,sector_no[15:0]};
+ wire [7:0]cluster_left=spc-cluster_sector;
+ wire [7:0]burst_count=sectors_left<cluster_left?sectors_left[7:0]:cluster_left;
  reg [79:0]signature=0;reg [31:0]word_buf=0,timer=0;
  reg [1:0]lane=0;reg [10:0]out_i=0,left=0;reg [31:0]echo=0;
  reg [15:0]screen_word;reg [31:0]load_size;
@@ -65,6 +72,8 @@ module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0004)(
  assign sd_read=(state==CARD&&!sd_busy)||store_rd;
  assign sd_write=store_wr;
  assign sd_lba=store_active?store_lba:card_lba;
+ assign sd_blocks=store_active?8'd1:card_blocks;
+ assign sd_next=state==BURST_NEXT;
  assign sd_wdata=store_wdata;
  assign reply_data=(cmd==8'h70||cmd==8'h75) ? status(reply_addr) : reply_addr<4 ? echo>>(reply_addr*8) : response[reply_addr-4];
  function automatic [31:0]crc_byte(input [31:0]c,input [7:0]b);
@@ -109,7 +118,7 @@ module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0004)(
   .mem_valid(store_mvalid),.mem_ready(save_mem_ready),.mem_write(store_mwrite),.mem_addr(store_maddr),
   .mem_wdata(store_mdata),.mem_strb(store_mstrb),.mem_done(save_mem_done),.mem_rdata(save_mem_rdata),
   .ee_addr(ee_addr),.ee_wdata(ee_wdata),.ee_we(ee_we),.ee_rdata(ee_rdata));
- always @(posedge clk)if(state==CARD_WAIT&&sd_valid&&read_count<512)begin
+ always @(posedge clk)if((state==CARD_WAIT||state==BURST_WAIT)&&sd_valid&&read_count<512)begin
   case(read_count[1:0])
    0:sector0[read_count[8:2]]<=sd_data;
    1:sector1[read_count[8:2]]<=sd_data;
@@ -119,6 +128,18 @@ module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0004)(
  end
  always @(posedge clk)begin
   load_done<=0;reply_done<=0;fb_request<=0;store_prepare<=0;store_force<=0;
+  // CRC, header and backup signatures are computed in the byte stream,
+  // not in a second, serialized 512-cycle scan after every SD read.
+  if(rom_read&&sd_valid&&(state==CARD_WAIT||state==BURST_WAIT)&&offset<load_size)begin
+   signature<={signature[71:0],sd_data};
+   rom_crc<=crc_byte(rom_crc,sd_data);offset<=offset+1;
+   if(offset>=32'ha0&&offset<=32'hbd)header_sum<=header_sum+sd_data;
+   if(offset==32'hb2)header_fixed<=sd_data==8'h96;
+   if({signature[63:0],sd_data}=="FLASH1M_V")backup_type<=2;
+   else if(backup_type!=2&&({signature[71:0],sd_data}=="FLASH512_V"||{signature[47:0],sd_data}=="FLASH_V"))backup_type<=1;
+   else if(backup_type==0&&{signature[55:0],sd_data}=="EEPROM_V")backup_type<=4;
+   else if(backup_type==0&&({signature[39:0],sd_data}=="SRAM_V"||{signature[55:0],sd_data}=="SRAM_F_V"))backup_type<=3;
+  end
   if(rst)begin state<=IDLE;run<=0;load_error<=0;end
   else case(state)
    IDLE:begin
@@ -129,6 +150,7 @@ module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0004)(
      header_sum<=8'h19;header_fixed<=0;
      paged<=file_size>32'h780000;backup_type<=0;rom_crc<=32'hffffffff;signature<=0;
      cluster<=rom_cluster;cluster_sector<=0;sector_no<=0;offset<=0;
+     burst_left<=0;card_blocks<=1;rom_read<=0;load_sectors<=(file_size+511)>>9;
      local_addr<=21'h1e0000;local_write<=1;local_data<=0;state<=INIT;
      if(file_size<192||file_size>32'h2000000||file_size[1:0]!=0)state<=FAIL;
     end else if(cmd_req)begin
@@ -146,39 +168,33 @@ module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0004)(
     if(cluster<2||cluster>last_cluster||sector_no>=65536)state<=FAIL;
     else begin
      card_lba<=data_lba+(cluster-2)*spc+cluster_sector;ret<=ROM_MAP;state<=CARD;
+     card_blocks<=burst_count;burst_left<=burst_count;rom_read<=1;
     end
    end
    CARD:if(!sd_busy)begin read_count<=0;timer<=0;state<=CARD_WAIT;end
    CARD_WAIT:begin
     timer<=timer+1;
     if(sd_valid)begin read_count<=read_count+1;end
-    if(sd_done)begin if(sd_error||read_count!=512)state<=FAIL;else state<=ret;end
+    if(sd_done||(rom_read&&burst_left>1&&sd_block_done))begin
+     if(sd_error||read_count!=512)state<=FAIL;else state<=ret;
+    end
     else if(timer==66_666_666)state<=FAIL;
+   end
+   BURST_NEXT:begin read_count<=0;timer<=0;state<=BURST_WAIT;end
+   BURST_WAIT:begin
+    timer<=timer+1;
+    if(sd_valid)read_count<=read_count+1;
+    if(sd_done||(burst_left>1&&sd_block_done))begin
+     if(sd_error||read_count!=512)state<=FAIL;else state<=ROM_MAP;
+    end else if(timer==66_666_666)state<=FAIL;
    end
    ROM_MAP:begin
     // A resident ROM may occupy 0x700000; never overwrite it with a map.
     if(paged)begin local_addr<=21'h1c0000+sector_no;local_write<=1;local_data<=card_lba;state<=ROM_MAP_WAIT;end
-    else begin state<=ROM_SCAN;timer<=1;i<=0;end
+    else begin state<=ROM_WORD;i<=0;local_addr<=sector_no*128;end
    end
    ROM_MAP_WAIT:if(host_ready)state<=MAP_ACK;
-   MAP_ACK:if(host_done)begin state<=ROM_SCAN;timer<=1;i<=0;end
-   ROM_SCAN:if(host_done||timer!=0)begin
-    timer<=1;signature<={signature[71:0],sector_byte};
-    if(offset<load_size)begin
-     rom_crc<=crc_byte(rom_crc,sector_byte);offset<=offset+1;
-     if(offset>=32'ha0&&offset<=32'hbd)header_sum<=header_sum+sector_byte;
-     if(offset==32'hb2)header_fixed<=sector_byte==8'h96;
-     if({signature[63:0],sector_byte}=="FLASH1M_V")backup_type<=2;
-     else if(backup_type!=2&&({signature[71:0],sector_byte}=="FLASH512_V"||
-                              {signature[47:0],sector_byte}=="FLASH_V"))backup_type<=1;
-     else if(backup_type==0&&{signature[55:0],sector_byte}=="EEPROM_V")backup_type<=4;
-     else if(backup_type==0&&({signature[39:0],sector_byte}=="SRAM_V"||
-                               {signature[55:0],sector_byte}=="SRAM_F_V"))backup_type<=3;
-    end
-    if(i==511||offset+1==load_size)begin
-     i<=0;state<=!paged?ROM_WORD:ROM_ADVANCE;local_addr<=sector_no*128;
-    end else i<=i+1;
-   end
+   MAP_ACK:if(host_done)begin state<=ROM_ADVANCE;i<=0;end
    ROM_WORD:begin
     local_write<=1;local_data<=sector_word;
     state<=ROM_WORD_WAIT;
@@ -192,8 +208,10 @@ module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0004)(
     if(offset>=load_size)state<=PREP_SAVE;
     else begin
      sector_no<=sector_no+1;
-     if(cluster_sector+1<spc)begin cluster_sector<=cluster_sector+1;state<=ROM_SECTOR;end
-     else begin cluster_sector<=0;card_lba<=fat_lba+(cluster>>7);ret<=FAT_NEXT;state<=CARD;end
+     if(burst_left>1)begin
+      burst_left<=burst_left-1'b1;cluster_sector<=cluster_sector+1;card_lba<=card_lba+1;state<=BURST_NEXT;
+     end else if(cluster_sector+1<spc)begin cluster_sector<=cluster_sector+1;state<=ROM_SECTOR;end
+     else begin cluster_sector<=0;card_lba<=fat_lba+(cluster>>7);ret<=FAT_NEXT;state<=CARD;card_blocks<=1;rom_read<=0;end
     end
    end
    FAT_NEXT:begin

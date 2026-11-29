@@ -3,7 +3,7 @@
 module sd_spi_speed_case #(parameter HI=2, LO=2)(output bit passed=0);
     reg clk=0; always #7.5 clk=~clk;
     reg rst=1,init_req=0,rd_req=0,wr_req=0;
-    reg [31:0] lba=0;
+    reg [31:0] lba=0;reg [7:0]blocks=1;reg next_block=0;wire block_done;
     wire cs,sck,mosi,miso,raw_miso,ready,busy,done,err,sdhc,rd_valid;
     // The card does not change MISO instantaneously at a falling SCK edge.
     // This catches the rejected HI=2 LO=1 variant which an ideal model hides.
@@ -12,11 +12,12 @@ module sd_spi_speed_case #(parameter HI=2, LO=2)(output bit passed=0);
     reg [7:0] wr_data=0; reg [8:0] wr_addr_q=0;
     always @(posedge clk)begin wr_addr_q<=wr_addr;wr_data<=pattern(wr_addr_q);end
     function automatic [7:0] pattern(input int a);pattern=(a*37)^(a>>3)^8'hc7;endfunction
-    sd_spi #(.SLOW_HALF(4),.FAST_HALF(HI),.FAST_LOW(LO)) dut(
+    sd_spi #(.SLOW_HALF(4),.FAST_HALF(HI),.FAST_LOW(LO),.MULTI_READ(1)) dut(
         .clk(clk),.rst(rst),.sd_cs_n(cs),.sd_sck(sck),.sd_mosi(mosi),.sd_miso(miso),
         .init_req(init_req),.rd_req(rd_req),.wr_req(wr_req),.lba(lba),
         .ready(ready),.busy(busy),.done(done),.err(err),.err_code(err_code),.sdhc(sdhc),
-        .rd_data(rd_data),.rd_valid(rd_valid),.wr_addr(wr_addr),.wr_data(wr_data));
+        .rd_data(rd_data),.rd_valid(rd_valid),.wr_addr(wr_addr),.wr_data(wr_data),
+        .rd_blocks(blocks),.rd_next(next_block),.rd_block_done(block_done));
     sd_card_model #(.BYTES(4096)) card(.cs_n(cs),.sck(sck),.mosi(mosi),.miso(raw_miso));
     int count=0,reads=0;
     always @(posedge clk)if(rd_valid)begin
@@ -37,6 +38,19 @@ module sd_spi_speed_case #(parameter HI=2, LO=2)(output bit passed=0);
         for(int i=0;i<512;i++)if(card.mem[1536+i]!==pattern(i))$fatal(1,"write data %0d",i);
         count=0;rd_req=1;@(negedge clk);rd_req=0;complete();
         if(count!=512||card.reads!=2||card.writes!=1)$fatal(1,"transaction count");
+        for(int i=0;i<1536;i++)card.mem[2048+i]=pattern(i);
+        count=0;blocks=3;lba=4;rd_req=1;@(negedge clk);rd_req=0;
+        repeat(2)begin
+            wait(block_done);@(negedge clk);
+            begin int held;held=count;repeat(100)@(negedge clk);
+              if(count!=held||!busy||cs)$fatal(1,"burst failed backpressure");end
+            next_block=1;@(negedge clk);next_block=0;
+        end
+        complete();
+        if(count!=1536||card.multi_reads!=1||card.stops!=1||card.multi)$fatal(1,"burst/stop count");
+        // A regular read after CMD12 must not inherit a streaming state.
+        blocks=1;lba=3;count=0;rd_req=1;@(negedge clk);rd_req=0;complete();
+        if(count!=512||card.writes!=1)$fatal(1,"post-burst read/write isolation");
         $display("SD_SPI_SPEED_CASE_PASS HI=%0d LO=%0d",HI,LO);passed=1;
     end
 endmodule

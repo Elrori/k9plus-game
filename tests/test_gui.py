@@ -61,6 +61,15 @@ def main():
     assert app.resume_button["text"] == "继续游戏"
     assert all(str(b["state"]) == "normal" for b in app.sd_buttons)
     assert str(app.gba_button["state"]) == "disabled"
+    save_state = dict(save_error=0, save_active=False, dirty=False, save_generation=3)
+    for changes, expected in (
+        ({}, "卡带数据已同步 SD · 第 3 版（进度须先在游戏内保存）"),
+        ({'dirty': True}, "卡带数据尚未写入 SD · 游戏内保存完成后按 Esc 同步"),
+        ({'dirty': True, 'save_active': True}, "存档写入并校验中 · 请勿断电"),
+        ({'save_error': 7, 'save_active': True}, "存档失败 7 · 已暂停，请勿断电"),
+    ):
+        app.events.put(("save_status", save_state | changes)); app._events()
+        assert app.task.get() == expected, app.task.get()
     app.release_all(); assert app.worker.joy == 0
     app.worker.stop.set(); app.worker.join(2); root.destroy()
     print("TEST_GUI_PASS")

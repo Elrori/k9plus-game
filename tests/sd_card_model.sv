@@ -46,7 +46,15 @@ module sd_card_model #(
     logic  busy_out = 0;
     int    busy_bytes = 0;
 
-    int reads = 0, writes = 0;
+    int reads = 0, writes = 0, multi_reads = 0, stops = 0;
+    bit multi = 0;
+    int multi_lba = 0;
+    task automatic stream_block();
+        reads++;
+        push(8'hff); push(8'hff); push(8'hff); push(8'hfe);
+        for (int i=0;i<512;i++) push(mem[(multi_lba*512+i)%BYTES]);
+        push(8'h12); push(8'h34); multi_lba++;
+    endtask
 
     task automatic push(input logic [7:0] b);
         q.push_back(b);
@@ -79,6 +87,14 @@ module sd_card_model #(
                 push(8'hfe);
                 for (int i = 0; i < 512; i++) push(mem[(arg * 512 + i) % BYTES]);
                 push(8'h12); push(8'h34);
+            end
+            18: begin
+                multi_reads++; multi=1; multi_lba=arg; push(8'h00);
+            end
+            12: begin
+                stops++; multi=0; q.delete();
+                // Exactly one stuff byte, R1, then busy and ready.
+                push(8'h7f); push(8'h00); push(8'h00); push(8'hff);
             end
             24: begin
                 push(8'h00);
@@ -125,6 +141,7 @@ module sd_card_model #(
 
     always @(negedge sck) if (!cs_n) begin
         if (bitn == 0) begin
+            if (q.size()==0 && multi && cmd_cnt==0) stream_block();
             cur_out = q.size() != 0 ? q.pop_front() : 8'hff;
             miso <= cur_out[7];
         end else begin
@@ -134,6 +151,7 @@ module sd_card_model #(
 
     always @(posedge cs_n) begin
         bitn = 0;
+        cmd_cnt = 0; multi = 0;
         q.delete();
         miso <= 1'b1;
     end

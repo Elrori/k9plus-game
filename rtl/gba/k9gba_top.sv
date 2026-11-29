@@ -68,6 +68,7 @@ module k9gba_top(
  wire [27:0]pc;wire [15:0]fb_addr,fb_data;wire fb_request,fb_valid;
  wire shell_sd_init,shell_sd_rd,shell_sd_wr;wire [31:0]shell_lba,runtime_lba;
  wire [7:0]shell_wdata,runtime_wdata;wire runtime_rd,runtime_wr;
+ wire [7:0]runtime_blocks;wire runtime_next,sd_block_done;
  wire [10:0]text_addr;wire text_we;wire [7:0]text_wdata,text_rdata;
  wire ext_load,ext_done,ext_error,shell_run,shell_loading;
  wire ext_flush,ext_flushed,ext_reset,bridge_quiet;
@@ -83,7 +84,7 @@ module k9gba_top(
    .flash_wp_n(flash_wp_n),.flash_hold_n(flash_hold_n),.op_go(fl_go),.op(fl_op),.addr(fl_addr),.rd_len(fl_len),
    .busy(),.done(fl_done),.info(fl_info),.rd_data(fl_rd),.rd_valid(fl_valid),.wr_idx(fl_idx),.wr_data(shell_wdata));
  k9_iprog iprog(.clk(clk),.go(iprog_go),.addr(iprog_addr),.raw_we(icap_we),.raw_idx(icap_idx),.raw_word(icap_word),.raw_n(icap_n));
- k9_system #(.CLK_HZ(66_666_667),.BUILD_ID(32'h6b0a0004),.CORE_TYPE(4),.MAX_ROM_BYTES(33554432)) system(
+ k9_system #(.CLK_HZ(66_666_667),.BUILD_ID(32'h6b0a0005),.CORE_TYPE(4),.MAX_ROM_BYTES(33554432)) system(
    .clk(clk),.rst(rst),.key_n(key_n),.rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),
    .tx_din(tx_data),.tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.eth_activity(1'b0),
    .sd_init_req(shell_sd_init),.sd_rd_req(shell_sd_rd),.sd_wr_req(shell_sd_wr),.sd_lba(shell_lba),
@@ -113,6 +114,7 @@ module k9gba_top(
    .run(run),.paged(paged),.rom_size(rom_size),.backup_type(backup_type),.pause_req(runtime_pause),.maintenance(maintenance),
    .busy(runtime_busy),.failed(runtime_failed),.host_valid(hv),.host_ready(hr),.host_write(hw),.host_addr(ha),.host_wdata(hwd),
    .host_strb(hs),.host_done(hd),.host_rdata(hrd),.sd_read(runtime_rd),.sd_write(runtime_wr),.sd_lba(runtime_lba),
+   .sd_blocks(runtime_blocks),.sd_next(runtime_next),.sd_block_done(sd_block_done),
    .sd_ready(sd_ready),.sd_busy(sd_busy),.sd_done(sd_done),.sd_error(sd_error),.sd_valid(sd_valid),.sd_data(sd_data),
    .sd_waddr(sd_waddr),.sd_wdata(runtime_wdata),.cmd_req(ext_cmd_req),.cmd(ext_cmd),.arg0(ext_arg0),.arg1(ext_arg1),
    .payload_len(ext_plen),.packet_addr(ext_packet_addr),.packet_data(ext_packet_data),.reply_done(ext_reply_done),.reply_code(ext_reply_code),
@@ -172,6 +174,7 @@ module k9gba_top(
    .mem_done(prv),.mem_rdata(prd),.mem_error(pre),
    .sd_init_req(sd_init_req),.sd_host_req(sd_host_req),.sd_host_lba(sd_host_lba),
    .maintenance(maintenance),.sd_host_write(sd_host_write),.sd_host_waddr(sd_waddr),.sd_host_wdata(sd_wdata),
+   .sd_host_blocks(runtime_busy?runtime_blocks:8'd1),.sd_host_next(runtime_next),.sd_block_done(sd_block_done),
    .sd_ready(sd_ready),.sd_busy(sd_busy),.sd_done(sd_done),.sd_error(sd_error),.sdhc(sdhc),
    .sd_data(sd_data),.sd_valid(sd_valid),.sd_cs_n(sd_cs_n),.sd_sck(sd_sck),.sd_mosi(sd_mosi),.sd_miso(sd_miso),
    .pause_request(pause_request),.cache_fault(cache_fault),.hits(cache_hits),.misses(cache_misses));

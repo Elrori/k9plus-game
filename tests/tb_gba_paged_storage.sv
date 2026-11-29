@@ -73,11 +73,13 @@ module tb_gba_paged_storage;
  initial begin #10000000;$fatal(1,"timeout state %d cache %d",dut.state,dut.cache.state);end
 endmodule
 // Deterministic asynchronous-latency service, byte stream without backpressure.
-module sd_spi #(parameter SLOW_HALF=1,FAST_HALF=1,FAST_LOW=FAST_HALF)(
+module sd_spi #(parameter SLOW_HALF=1,FAST_HALF=1,FAST_LOW=FAST_HALF,MULTI_READ=0)(
  input wire clk,rst,init_req,rd_req,wr_req,input wire [31:0]lba,
  output wire sd_cs_n,sd_sck,sd_mosi,input wire sd_miso,
  output reg ready=0,busy=0,done=0,err=0,output wire [7:0]err_code,output wire sdhc,
- output reg [7:0]rd_data=0,output reg rd_valid=0,output wire [8:0]wr_addr,input wire [7:0]wr_data);
+ output reg [7:0]rd_data=0,output reg rd_valid=0,output wire [8:0]wr_addr,input wire [7:0]wr_data,
+ input wire [7:0]rd_blocks,input wire rd_next,output wire rd_block_done);
+ assign rd_block_done=done;
  reg [9:0]index=0;reg [31:0]base=0;integer delay=0,reads=0;
  assign sd_cs_n=1;assign sd_sck=0;assign sd_mosi=1;assign err_code=0;assign sdhc=1;assign wr_addr=0;
  always @(posedge clk)begin
