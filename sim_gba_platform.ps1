@@ -2,6 +2,7 @@
 param([string]$VivadoBin="D:/XILINX/Vivado/2019.1/bin")
 $ErrorActionPreference="Stop"
 $root=Split-Path -Parent $MyInvocation.MyCommand.Path
+$vivadoRoot=Split-Path -Parent $VivadoBin
 foreach($name in @("control","resident_bridge","backup_flash","video","paged_storage","clock_pause","save_store")){
  $out=Join-Path $root ("build/gba/platform_sim/"+$name)
  New-Item -ItemType Directory -Force $out | Out-Null
@@ -9,9 +10,9 @@ foreach($name in @("control","resident_bridge","backup_flash","video","paged_sto
  try{
   $rtl=if($name-eq "control"){"k9gba_control"}else{"gba_"+$name}
   $files=@()
-  if($name-eq "video"){$files+="D:/XILINX/Vivado/2019.1/data/ip/xpm/xpm_memory/hdl/xpm_memory.sv"}
+  if($name-eq "video"){$files+="$vivadoRoot/data/ip/xpm/xpm_memory/hdl/xpm_memory.sv"}
   if($name-eq "paged_storage"){$files+=Join-Path $root "rtl/gba/gba_rom_cache.sv"}
-  if($name-eq "clock_pause"){$files+="D:/XILINX/Vivado/2019.1/data/verilog/src/glbl.v"}
+  if($name-eq "clock_pause"){$files+="$vivadoRoot/data/verilog/src/glbl.v"}
   $files+=Join-Path $root ("rtl/gba/"+$rtl+".sv")
   $files+=Join-Path $root ("tests/tb_gba_"+$name+".sv")
   if($name-eq "video"){Copy-Item (Join-Path $root "rtl/font8x8.mem") . -Force}

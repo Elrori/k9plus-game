@@ -19,7 +19,12 @@
 // adapter reset alone cannot cancel an issued physical memory write.
 module gba_masked_memory #(
     parameter integer ADDR_WIDTH = 21,
-    parameter integer TIMEOUT_CYCLES = 1024 // must be >= 1
+    parameter integer TIMEOUT_CYCLES = 1024, // must be >= 1
+    // All masters touching this range must pass through this adapter.
+    // Write-through, one word only: no dirty state and no extra BRAM.
+    parameter integer WORD_CACHE_ENABLE = 0,
+    parameter logic [ADDR_WIDTH-1:0] WORD_CACHE_BASE = 21'h1e0000,
+    parameter logic [ADDR_WIDTH-1:0] WORD_CACHE_MASK = 21'h1f0000
 ) (
     input  wire                    clk,
     input  wire                    rst,
@@ -54,6 +59,14 @@ module gba_masked_memory #(
     logic [31:0] write_data;
     logic [3:0] write_strobe;
     logic partial_write;
+    logic word_valid;
+    logic [ADDR_WIDTH-1:0] word_address;
+    logic [31:0] word_data;
+    wire request_cacheable = WORD_CACHE_ENABLE &&
+                            ((req_addr & WORD_CACHE_MASK) == WORD_CACHE_BASE);
+    wire address_cacheable = WORD_CACHE_ENABLE &&
+                            ((address & WORD_CACHE_MASK) == WORD_CACHE_BASE);
+    wire word_hit = request_cacheable && word_valid && word_address == req_addr;
 
     assign req_ready = !rst && !faulted && state == IDLE;
     assign mem_req_valid = !rst && !faulted && (state == ISSUE_READ || state == ISSUE_WRITE);
@@ -76,6 +89,7 @@ module gba_masked_memory #(
         if (rst) begin
             state <= IDLE; timer <= 0; address <= 0; write_data <= 0;
             write_strobe <= 0; partial_write <= 0;
+            word_valid <= 0; word_address <= 0; word_data <= 0;
             rsp_valid <= 0; rsp_rdata <= 0; rsp_error <= 0; faulted <= 0;
         end else begin
             case (state)
@@ -86,33 +100,53 @@ module gba_masked_memory #(
                     timer <= 0; rsp_rdata <= 0; rsp_error <= 0;
                     if (req_write && req_wstrb == 0) begin
                         rsp_valid <= 1; state <= RESPOND;
-                    end else if (req_write && req_wstrb == 4'b1111)
-                        state <= ISSUE_WRITE;
-                    else state <= ISSUE_READ;
+                    end else if (req_write) begin
+                        // A failed/late physical write may have changed RAM.
+                        // Publish the replacement only after successful ACK.
+                        if (request_cacheable) word_valid <= 0;
+                        if (req_wstrb == 4'b1111) state <= ISSUE_WRITE;
+                        else if (word_hit) begin
+                            write_data <= merge_bytes(word_data, req_wdata, req_wstrb);
+                            state <= ISSUE_WRITE;
+                        end else state <= ISSUE_READ;
+                    end else if (word_hit) begin
+                        rsp_rdata <= word_data; rsp_valid <= 1; state <= RESPOND;
+                    end else state <= ISSUE_READ;
                 end
                 ISSUE_READ, WAIT_READ: begin
                     if ((state == WAIT_READ || mem_req_ready) && mem_rsp_valid) begin
                         timer <= 0;
                         if (mem_rsp_error) begin
+                            word_valid <= 0;
                             rsp_error <= 1; rsp_valid <= 1; state <= RESPOND;
                         end else if (partial_write) begin
                             write_data <= merge_bytes(mem_rsp_rdata, write_data, write_strobe);
                             state <= ISSUE_WRITE;
                         end else begin
+                            if (address_cacheable) begin
+                                word_valid <= 1; word_address <= address;
+                                word_data <= mem_rsp_rdata;
+                            end
                             rsp_rdata <= mem_rsp_rdata; rsp_valid <= 1; state <= RESPOND;
                         end
                     end else if (state == ISSUE_READ && mem_req_ready) begin
                         timer <= 0; state <= WAIT_READ;
                     end else if (timer == TIMER_LAST) begin
+                        word_valid <= 0;
                         faulted <= 1; rsp_error <= 1; rsp_valid <= 1; state <= RESPOND;
                     end else timer <= timer + 1'b1;
                 end
                 ISSUE_WRITE, WAIT_WRITE: begin
                     if ((state == WAIT_WRITE || mem_req_ready) && mem_rsp_valid) begin
+                        if (mem_rsp_error) word_valid <= 0;
+                        else if (address_cacheable) begin
+                            word_valid <= 1; word_address <= address; word_data <= write_data;
+                        end
                         rsp_error <= mem_rsp_error; rsp_valid <= 1; state <= RESPOND;
                     end else if (state == ISSUE_WRITE && mem_req_ready) begin
                         timer <= 0; state <= WAIT_WRITE;
                     end else if (timer == TIMER_LAST) begin
+                        word_valid <= 0;
                         faulted <= 1; rsp_error <= 1; rsp_valid <= 1; state <= RESPOND;
                     end else timer <= timer + 1'b1;
                 end
@@ -120,6 +154,7 @@ module gba_masked_memory #(
                     rsp_valid <= 0; state <= IDLE;
                 end
                 default: begin
+                    word_valid <= 0;
                     faulted <= 1; rsp_error <= 1; rsp_rdata <= 0;
                     rsp_valid <= 1; state <= RESPOND;
                 end

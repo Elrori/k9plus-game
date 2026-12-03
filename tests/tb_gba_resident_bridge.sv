@@ -5,13 +5,13 @@ module tb_gba_resident_bridge;
  wire [31:0]cq[1:3];wire ready;
  reg hv=0,hw=0;wire hr,hd;reg [20:0]ha=0;reg [31:0]hwd=0;reg [3:0]hs=15;wire [31:0]hqd;
  wire v,w;wire [20:0]a;wire [31:0]d;wire [3:0]b;
- reg rv=0;reg [31:0]q=0;wire fault;wire [31:0]transactions;
+ reg rv=0,backend_error=0;reg [31:0]q=0;wire fault;wire [31:0]transactions;
  gba_resident_bridge dut(.mclk(mclk),.resetn(resetn),.cpu_rd(cr),.cpu_wr(cw),.cpu_addr(ca),
  .cpu_wdata(cd),.cpu_be(cb),.cpu_port(cp),.cpu_rdata(cq),.cpu_ready(ready),.cpu_paused(paused),
  .clk(clk),.rst(rst),.enabled(enabled),.maintenance(maintenance),.host_valid(hv),.host_ready(hr),.host_write(hw),
  .host_addr(ha),.host_wdata(hwd),.host_strb(hs),.host_done(hd),.host_rdata(hqd),
  .req_valid(v),.req_ready(1'b1),.req_write(w),.req_addr(a),.req_wdata(d),.req_strb(b),
- .rsp_valid(rv),.rsp_rdata(q),.rsp_error(1'b0),.fault(fault),.transactions(transactions));
+ .rsp_valid(rv),.rsp_rdata(q),.rsp_error(backend_error),.fault(fault),.transactions(transactions));
  reg busy=0;integer delay=0,checks=0,requests=0;
  reg [20:0]expected_addr;
  always @(posedge clk)begin
@@ -41,6 +41,10 @@ module tb_gba_resident_bridge;
    @(negedge clk);hv=0;wait(hd);@(negedge clk);
    if(hqd!==32'h12345678)$fatal(1,"host read");checks=checks+1;
    enabled=1;repeat(4)@(negedge mclk);resetn=1;
+   access(24'h000123,21'h000123,15,1,32'h12345678);
+   // During serial clear, ROM requests must still complete through memory.
+   access(24'h000123,21'h000123,15,1,32'h12345678);
+   wait(!dut.l1_clearing);
    access(24'h000123,21'h000123,15,1,32'h12345678);
    // Same word must hit without another backend request, including Thumb
    // upper/lower-half expansion. The source holds valid through ready.
@@ -92,7 +96,22 @@ module tb_gba_resident_bridge;
    resetn=1;repeat(6)@(negedge mclk);
    access(24'h006456,21'h006456,15,3,32'h12345678);
    if(fault)$fatal(1,"unexpected fault");
+   wait(!dut.l1_clearing);
+   // A formerly cached word must miss after reset, even when tag matches.
+   access(24'h400123,21'h000123,15,1,32'h12345678);
+   backend_error=1;access(24'h400124,21'h000124,15,1,32'h12345678);
+   backend_error=0;
+   // Retry must reach the backend: an errored response cannot enter L1.
+   access(24'h400124,21'h000124,15,1,32'h12345678);
+   if(!fault)$fatal(1,"backend error not reported");
+   // A short reset restarts a complete scrub; stale high-index lines must
+   // not reappear when reset ends before all 512 entries were cleared.
+   @(negedge mclk);resetn=0;repeat(3)@(negedge mclk);resetn=1;
+   access(24'h400124,21'h000124,15,1,32'h12345678);
+   repeat(8)@(negedge mclk);resetn=0;repeat(3)@(negedge mclk);resetn=1;
+   wait(!dut.l1_clearing);
+   access(24'h400124,21'h000124,15,1,32'h12345678);
    $display("GBA_RESIDENT_BRIDGE_PASS checks=%0d requests=%0d",checks,requests);$finish;
  end
- initial begin #100000;$fatal(1,"timeout");end
+ initial begin #300000;$fatal(1,"timeout");end
 endmodule

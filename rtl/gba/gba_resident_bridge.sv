@@ -22,15 +22,33 @@ module gba_resident_bridge(
  logic cw; logic [1:0] cp;
  (* ASYNC_REG="TRUE" *) logic [1:0] rs=0, qs=0;
  (* ASYNC_REG="TRUE" *) logic [1:0] cpu_reset_sync=0;
- logic [31:0] response_data; logic [3:0] response_be;
+ logic [31:0] response_data; logic [3:0] response_be; logic response_error;
  logic [1:0] response_port; logic pending=0;
  logic [31:0] expanded_data;
  // Small CPU-clock L1: a hit avoids both CDC round trips and the packed
  // SDRAM/cache arbitration. ROM only: EWRAM/backup writes cannot alias it.
  // Synchronous tag/data reads infer BRAM rather than a large LUT mux.
- (* ram_style="block" *) logic [46:0] l1 [0:511];
- logic [511:0] l1_valid=0;
- logic [46:0] l1_q;
+ // The valid bit fits in the existing BRAM width. Serial invalidation
+ // removes 512 resettable FFs and their address decode/read mux. Requests
+ // bypass L1 during the 512-cycle clear; the CPU need not wait for it.
+ (* ram_style="block" *) logic [47:0] l1 [0:511];
+ logic l1_clearing=1; logic [8:0] l1_clear_index=0;
+ logic [47:0] l1_q;
+ wire l1_fill = pending && rs[1]==request_toggle && !cpu_paused &&
+                !cw && !ca[23] && !response_error;
+ always @(posedge mclk) begin
+   if(!resetn)begin l1_clearing<=1; l1_clear_index<=0; end
+   else begin
+     if(l1_clearing)begin
+       if(l1_clear_index==511)l1_clearing<=0;
+       else l1_clear_index<=l1_clear_index+1'b1;
+     end
+     // A single muxed write port preserves BRAM inference.
+     if(l1_clearing || l1_fill)
+       l1[l1_clearing ? l1_clear_index : ca[8:0]] <=
+         l1_clearing ? 48'd0 : {1'b1,ca[23:9],response_data};
+   end
+ end
  logic [23:0] lookup_addr; logic [3:0] lookup_be;
  logic [1:0] lookup_port; logic lookup=0;
  logic [31:0] hit_data;
@@ -44,19 +62,19 @@ module gba_resident_bridge(
  end
  always @(posedge mclk) begin
    rs <= {rs[0],response_toggle}; if(!cpu_paused)cpu_ready <= 0;
-   if(!resetn) begin request_toggle<=0; pending<=0;rs<=0;lookup<=0;l1_valid<=0;
+   if(!resetn) begin request_toggle<=0; pending<=0;rs<=0;lookup<=0;
      cpu_rdata[1]<=0;cpu_rdata[2]<=0;cpu_rdata[3]<=0;
    end else begin
      if((cpu_rd||cpu_wr)&&!pending&&!lookup&&!cpu_ready&&!cpu_paused) begin
        ca<=cpu_addr;cd<=cpu_wdata;cb<=cpu_be;cw<=cpu_wr;cp<=cpu_port;
-       if(cpu_rd&&!cpu_wr&&!cpu_addr[25])begin
+       if(cpu_rd&&!cpu_wr&&!cpu_addr[25]&&!l1_clearing)begin
          lookup<=1;lookup_addr<=cpu_addr;lookup_be<=cpu_be;lookup_port<=cpu_port;
          l1_q<=l1[cpu_addr[10:2]];
        end else begin request_toggle<=!request_toggle;pending<=1;end
      end
      if(lookup&&!cpu_paused)begin
        lookup<=0;
-       if(l1_valid[lookup_addr[8:0]]&&l1_q[46:32]==lookup_addr[23:9])begin
+       if(l1_q[47]&&l1_q[46:32]==lookup_addr[23:9])begin
          cpu_rdata[lookup_port]<=hit_data;cpu_ready<=1;
        end else begin request_toggle<=!request_toggle;pending<=1;end
      end
@@ -67,9 +85,6 @@ module gba_resident_bridge(
          3:cpu_rdata[3]<=expanded_data;
        endcase
        cpu_ready<=1; pending<=0;
-       if(!cw&&!ca[23])begin
-         l1[ca[8:0]]<={ca[23:9],response_data};l1_valid[ca[8:0]]<=1;
-       end
      end
    end
  end
@@ -120,7 +135,7 @@ module gba_resident_bridge(
      1:if(req_ready) state<=2;
      2:if(rsp_valid) begin
        fault<=fault|rsp_error;transactions<=transactions+1;
-       if(owner) begin response_data<=rsp_rdata;response_be<=cb;response_port<=cp;
+       if(owner) begin response_data<=rsp_rdata;response_be<=cb;response_port<=cp;response_error<=rsp_error;
          response_toggle<=seen;
        end else begin host_rdata<=rsp_rdata;host_done<=1;end
        state<=0;

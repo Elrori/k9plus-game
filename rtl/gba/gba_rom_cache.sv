@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 
-// Experimental ROM-only cache. NOT connected to a GBA core or board top.
+// ROM-only cache used by gba_paged_storage.
 // Default: 4 MiB packed external RAM, 512-byte direct-mapped cache lines.
 // req_addr is a 32-bit-aligned BYTE offset into a ROM of up to 32 MiB.
 // mem_req_addr is a 32-bit WORD index relative to the cache allocation.
@@ -27,7 +27,8 @@
 module gba_rom_cache #(
     parameter int CACHE_LINES = 8192,
     parameter int MEM_ADDR_WIDTH = 21,
-    parameter int TIMEOUT_CYCLES = 100_000_000
+    parameter int TIMEOUT_CYCLES = 100_000_000,
+    parameter int BUFFER_REUSE = 1
 ) (
     input wire clk, input wire rst,
     input wire req_valid, output wire req_ready,
@@ -61,7 +62,7 @@ module gba_rom_cache #(
     typedef enum logic [3:0] {
         S_CLEAR, S_IDLE, S_CHECK, S_SD_REQ, S_SD_STREAM,
         S_FILL_FETCH, S_FILL_REQ, S_FILL_WAIT,
-        S_READ_REQ, S_READ_WAIT, S_RESPONSE, S_FAULT
+        S_READ_REQ, S_READ_WAIT, S_RESPONSE, S_FAULT, S_BUFFER_RESPONSE
     } state_t;
     state_t state = S_CLEAR;
     (* ram_style = "block" *) logic [TAG_BITS:0] tags [0:CACHE_LINES-1];
@@ -72,6 +73,9 @@ module gba_rom_cache #(
     logic [25:0] size_q;
     logic [6:0] request_word, fill_word;
     logic [31:0] fill_data;
+    logic buffer_valid;
+    logic [15:0] buffer_sector;
+    wire buffer_hit = BUFFER_REUSE && buffer_valid && buffer_sector == sector_q;
     logic [23:0] accumulator;
     logic [9:0] byte_count;
     logic stream_overflow;
@@ -93,6 +97,10 @@ module gba_rom_cache #(
         if (!rst && tag_we) tags[tag_waddr] <= tag_wdata;
         if (state == S_IDLE && req_valid && !invalidate)
             tag_q <= tags[req_addr[9 +: INDEX_BITS]];
+        // Share the original synchronous read port and output register.
+        // Do not add an asynchronous read or a second copy of this BRAM.
+        if (state == S_FILL_FETCH || (state == S_CHECK && buffer_hit))
+            fill_data <= sector_buffer[state == S_FILL_FETCH ? fill_word : request_word];
     end
 
     assign req_ready = !rst && state == S_IDLE && !invalidate;
@@ -116,6 +124,7 @@ module gba_rom_cache #(
             faulted <= 0; hit_count <= 0; miss_count <= 0;
             rsp_error <= 0; rsp_rdata <= 0;
             byte_count <= 0; stream_overflow <= 0;
+            buffer_valid <= 0; buffer_sector <= 0;
         end else begin
             case (state)
                 S_CLEAR: begin
@@ -126,6 +135,7 @@ module gba_rom_cache #(
                 S_IDLE: begin
                     timer <= 0;
                     if (invalidate) begin
+                        buffer_valid <= 0;
                         clear_index <= 0; state <= S_CLEAR;
                     end else if (req_valid) begin
                         rsp_error <= 0; rsp_rdata <= 0;
@@ -142,8 +152,11 @@ module gba_rom_cache #(
                 end
                 S_CHECK: begin
                     if (tag_q[TAG_BITS] && tag_q[TAG_BITS-1:0] == sector_q[15:INDEX_BITS]) begin
-                        hit_count <= hit_count + 1'b1; state <= S_READ_REQ;
+                        hit_count <= hit_count + 1'b1;
+                        state <= buffer_hit ? S_BUFFER_RESPONSE : S_READ_REQ;
                     end else begin
+                        // A new stream replaces the buffer even if it fails.
+                        buffer_valid <= 0;
                         miss_count <= miss_count + 1'b1;
                         byte_count <= 0; stream_overflow <= 0; accumulator <= 0;
                         state <= S_SD_REQ;
@@ -182,7 +195,7 @@ module gba_rom_cache #(
                     end
                 end
                 S_FILL_FETCH: begin
-                    fill_data <= sector_buffer[fill_word]; state <= S_FILL_REQ; timer <= 0;
+                    state <= S_FILL_REQ; timer <= 0;
                 end
                 S_FILL_REQ, S_READ_REQ: begin
                     if (mem_req_ready) begin
@@ -197,6 +210,8 @@ module gba_rom_cache #(
                         timer <= 0;
                         if (mem_rsp_error) begin rsp_error <= 1; state <= S_RESPONSE; end
                         else if (fill_word == 127) begin
+                            buffer_valid <= BUFFER_REUSE != 0; buffer_sector <= sector_q;
+                            // Retain the backing read/error check on initial fill.
                             state <= S_READ_REQ;
                         end else begin fill_word <= fill_word + 1'b1; state <= S_FILL_FETCH; end
                     end else if (timeout_now) begin
@@ -205,12 +220,16 @@ module gba_rom_cache #(
                 end
                 S_READ_WAIT: begin
                     if (mem_rsp_valid) begin
+                        if (mem_rsp_error) buffer_valid <= 0;
                         timer <= 0; rsp_error <= mem_rsp_error;
                         rsp_rdata <= mem_rsp_error ? 32'd0 : mem_rsp_rdata;
                         state <= S_RESPONSE;
                     end else if (timeout_now) begin
                         faulted <= 1; rsp_error <= 1; state <= S_RESPONSE;
                     end else timer <= timer + 1'b1;
+                end
+                S_BUFFER_RESPONSE: begin
+                    rsp_rdata <= fill_data; state <= S_RESPONSE;
                 end
                 S_RESPONSE: if (rsp_ready) state <= faulted ? S_FAULT : S_IDLE;
                 S_FAULT: ; // only coordinated reset can discard late responses safely

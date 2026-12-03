@@ -58,10 +58,11 @@ module uart_pad_case #(parameter integer HZ=21_484_375, parameter integer DELTA=
     end
 endmodule
 module tb_uart_pad;
-    wire [4:0] done;
+    wire [5:0] done;
     uart_pad_case #(.HZ(21_484_375)) nes(done[0]);
     uart_pad_case #(.HZ(33_333_333)) gb(done[1]);
     uart_pad_case #(.HZ(66_666_667)) gba(done[2]);
+    uart_pad_case #(.HZ(68_750_000)) gba_performance(done[5]);
     uart_pad_case #(.HZ(21_484_375),.DELTA(3)) slow(done[3]);
     uart_pad_case #(.HZ(21_484_375),.DELTA(-3)) fast(done[4]);
     initial begin wait(&done);$display("TB_UART_PAD_PASS");$finish;end

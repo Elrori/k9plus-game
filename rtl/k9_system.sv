@@ -450,12 +450,16 @@ module k9_system #(
     );
     wire [11:0] joy_all1 = joy_net1 | joy_uart1;
     wire [11:0] joy_all2 = joy_net2 | joy_uart2;
-    logic [24:0] pad_timer;
+    // Above 67.1MHz the old fixed widths truncate one-second/half-second
+    // limits. Preserve legacy widths and grow only for faster profiles.
+    localparam integer HALF_TIMER_BITS = $clog2(CLK_HZ/2+1)>25 ? $clog2(CLK_HZ/2+1) : 25;
+    localparam integer SECOND_TIMER_BITS = $clog2(CLK_HZ)>26 ? $clog2(CLK_HZ) : 26;
+    logic [HALF_TIMER_BITS-1:0] pad_timer;
     logic [15:0] key_div;
     logic [3:0]  key_s0, key_s1, keys;
     logic [11:0] mb_prev;
     logic [25:0] rep_timer;
-    logic [24:0] hot_timer;
+    logic [HALF_TIMER_BITS-1:0] hot_timer;
     logic        ev_up, ev_down, ev_left, ev_right, ev_a, ev_b, ev_menu, ev_sel;
     logic [3:0]  keys_prev;
 
@@ -470,7 +474,7 @@ module k9_system #(
     logic        hold_nes;
     assign ext_reset=CORE_TYPE==4&&hold_nes;
     logic [31:0] uptime;
-    logic [25:0] sec_div;
+    logic [SECOND_TIMER_BITS-1:0] sec_div;
 
     wire [11:0] key_joy = {2'b00, 2'b00, 2'b00, keys[2], keys[1], 2'b00, keys[0], keys[3]};
     wire [11:0] mb = joy_all1 | key_joy;
@@ -620,7 +624,7 @@ module k9_system #(
             // ----------------------------------------------------------
             // Housekeeping: uptime, keys, joypad timeout, menu events
             // ----------------------------------------------------------
-            if (sec_div == 26'(CLK_HZ - 1)) begin
+            if (sec_div == SECOND_TIMER_BITS'(CLK_HZ - 1)) begin
                 sec_div <= 0;
                 uptime <= uptime + 1'b1;
             end else sec_div <= sec_div + 1'b1;
@@ -632,7 +636,7 @@ module k9_system #(
                 if (key_s0 == key_s1) keys <= key_s1;
             end
 
-            if (pad_timer == 25'(CLK_HZ / 2)) begin
+            if (pad_timer == HALF_TIMER_BITS'(CLK_HZ / 2)) begin
                 joy_net1 <= 0;
                 joy_net2 <= 0;
             end else pad_timer <= pad_timer + 1'b1;
@@ -663,7 +667,7 @@ module k9_system #(
                 ev_up <= 0; ev_down <= 0; ev_left <= 0; ev_right <= 0;
                 ev_a <= 0; ev_b <= 0; ev_sel <= 0;
                 if (joy_all1[2] && joy_all1[3]) begin
-                    if (hot_timer == 25'(CLK_HZ / 2)) ev_menu <= 1;
+                    if (hot_timer == HALF_TIMER_BITS'(CLK_HZ / 2)) ev_menu <= 1;
                     else hot_timer <= hot_timer + 1'b1;
                 end else hot_timer <= 0;
                 if (keys[0] && !keys_prev[0]) ev_menu <= 1;

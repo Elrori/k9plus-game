@@ -1,6 +1,6 @@
 // Native loader validates FAT and builds one LBA per ROM sector at 0x700000.
 // Runtime misses are read-only; saves/host writes require paused maintenance.
-module gba_paged_storage #(parameter CACHE_LINES=8192)(
+module gba_paged_storage #(parameter CACHE_LINES=8192, SD_FAST_LOW=2)(
  input wire clk,rst,run,paged,
  input wire [25:0]rom_size,input wire [31:0]data_first,data_end,
  input wire req_valid,output wire req_ready,input wire req_write,req_rom,
@@ -81,8 +81,9 @@ module gba_paged_storage #(parameter CACHE_LINES=8192)(
  assign sd_stream=state==CARD_WAIT&&card_valid;
  assign sd_stream_done=(state==CARD_WAIT&&card_done)||state==MAP_ERROR;
  assign sd_stream_error=card_error||state==MAP_ERROR;
- // 66.667/(1+2)=22.222MHz; preserve 30ns LOW for card MISO settling.
- sd_spi #(.SLOW_HALF(84),.FAST_HALF(1),.FAST_LOW(2),.MULTI_READ(1)) card(
+ // SLOW_HALF=86 keeps initialization below 400kHz at both 66.667 and
+ // 68.75MHz. Fast-profile LOW=3 retains >=30ns card MISO settling.
+ sd_spi #(.SLOW_HALF(86),.FAST_HALF(1),.FAST_LOW(SD_FAST_LOW),.MULTI_READ(1)) card(
    .clk(clk),.rst(rst),.sd_cs_n(sd_cs_n),.sd_sck(sd_sck),.sd_mosi(sd_mosi),.sd_miso(sd_miso),
    .init_req(sd_init_req&&(!run||maintenance)),.rd_req(card_read||(sd_host_req&&(!run||maintenance))),
    .wr_req(sd_host_write&&(!run||maintenance)&&sd_host_lba!=0),.lba(card_read||state==CARD_WAIT?lba_q:sd_host_lba),

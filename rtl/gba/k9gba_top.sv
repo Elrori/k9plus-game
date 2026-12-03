@@ -1,4 +1,4 @@
-module k9gba_top(
+module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1)(
  input wire clk_25m,input wire [3:0]key_n,output wire [1:0]led,
  input wire pad_uart_rx,
  output wire tmds_clk_p,tmds_clk_n,output wire [2:0]tmds_d_p,tmds_d_n,
@@ -12,7 +12,12 @@ module k9gba_top(
 );
  wire fclk,clk,clk16,sdpin,locked,pclk,pclk5,hl,refclk,rl,ps_en,ps_incdec,ps_done;
  wire phase_go,phase_done;
- k9_clocks #(.CORE_MULT(32.0),.CORE_DIV(1),.CORE_O0(16.0),.CORE_O1(12),.CORE_O3(48)) clocks(
+ // Fast profile: 825/48 = 17.1875 MHz; preserve the original 1:3:4
+ // mclk:fclk:system relationship (arbitrary ratios create short CDC paths).
+ // GBA_FAST_CLOCK=0 retains the previous 16.666667/50 MHz profile.
+ localparam integer SYSTEM_HZ=GBA_FAST_CLOCK ? 68_750_000 : 66_666_667;
+ k9_clocks #(.CORE_MULT(GBA_FAST_CLOCK ? 33.0 : 32.0),.CORE_DIV(1),
+   .CORE_O0(16.0),.CORE_O1(12),.CORE_O3(48)) clocks(
    .clk_25m(clk_25m),.clk_nes(fclk),.clk_sdram(clk),.clk_sdpin(sdpin),.clk_aux(clk16),
    .nes_locked(locked),.ps_en(phase_go),.ps_incdec(ps_incdec),.ps_done(phase_done),
    .clk_pixel(pclk),.clk_pixel5(pclk5),.hdmi_locked(hl),.clk_200m(refclk),.ref_locked(rl));
@@ -85,8 +90,9 @@ module k9gba_top(
    .flash_wp_n(flash_wp_n),.flash_hold_n(flash_hold_n),.op_go(fl_go),.op(fl_op),.addr(fl_addr),.rd_len(fl_len),
    .busy(),.done(fl_done),.info(fl_info),.rd_data(fl_rd),.rd_valid(fl_valid),.wr_idx(fl_idx),.wr_data(shell_wdata));
  k9_iprog iprog(.clk(clk),.go(iprog_go),.addr(iprog_addr),.raw_we(icap_we),.raw_idx(icap_idx),.raw_word(icap_word),.raw_n(icap_n));
- // v6 adds wireless UART input; source revision, not a sealed board release yet.
- k9_system #(.CLK_HZ(66_666_667),.BUILD_ID(32'h6b0a0006),.CORE_TYPE(4),.MAX_ROM_BYTES(33554432)) system(
+ // v7 is the low-resource performance branch; not a sealed board release.
+ localparam [31:0] PERF_BUILD_ID=GBA_FAST_CLOCK ? 32'h6b0af007 : 32'h6b0a0007;
+ k9_system #(.CLK_HZ(SYSTEM_HZ),.BUILD_ID(PERF_BUILD_ID),.CORE_TYPE(4),.MAX_ROM_BYTES(33554432)) system(
    .clk(clk),.rst(rst),.key_n(key_n),.pad_uart_rx(pad_uart_rx),.rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),
    .tx_din(tx_data),.tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.eth_activity(1'b0),
    .sd_init_req(shell_sd_init),.sd_rd_req(shell_sd_rd),.sd_wr_req(shell_sd_wr),.sd_lba(shell_lba),
@@ -109,7 +115,7 @@ module k9gba_top(
    .ext_packet_addr(ext_packet_addr),.ext_packet_data(ext_packet_data),.ext_reply_done(ext_reply_done),
    .ext_reply_code(ext_reply_code),.ext_reply_len(ext_reply_len),.ext_reply_addr(ext_reply_addr),.ext_reply_data(ext_reply_data),
    .ext_flush_req(ext_flush),.ext_flush_done(ext_flushed),.ext_reset(ext_reset));
- gba_native_runtime runtime(.clk(clk),.rst(rst),.load_req(ext_load),.menu_on(menu_on),.paused(paused),.mem_busy(busy),.fault(fault|cache_fault),
+ gba_native_runtime #(.BUILD_ID(PERF_BUILD_ID)) runtime(.clk(clk),.rst(rst),.load_req(ext_load),.menu_on(menu_on),.paused(paused),.mem_busy(busy),.fault(fault|cache_fault),
    .quiescent(bridge_quiet),.flush_req(ext_flush),.flush_done(ext_flushed),
    .rom_cluster(ext_cluster),.file_size(ext_size),.fat_lba(ext_fat),.fat_size(ext_fatsize),.data_lba(data_first),.data_end(data_end),
    .rom_dir(ext_dir),.last_cluster(ext_last),.spc(ext_spc),.nfats(ext_nfats),.load_done(ext_done),.load_error(ext_error),
@@ -168,7 +174,7 @@ module k9gba_top(
    .rsp_valid(rv),.rsp_rdata(rd),.rsp_error(re),.fault(fault),.transactions(transactions),
    .req_rom(req_rom),.req_rom_addr(req_rom_addr),.req_host(req_host),.quiescent(bridge_quiet));
  wire pv,pq,pw,prv,pre;wire [20:0]pa;wire [31:0]pd,prd;wire [3:0]ps;
- gba_paged_storage storage(.clk(clk),.rst(rst),.run(run),.paged(paged),
+ gba_paged_storage #(.SD_FAST_LOW(GBA_FAST_CLOCK ? 3 : 2)) storage(.clk(clk),.rst(rst),.run(run),.paged(paged),
    .rom_size(rom_size),.data_first(data_first),.data_end(data_end),
    .req_valid(av),.req_ready(aq),.req_write(aw),.req_rom(req_rom),.req_rom_addr(req_rom_addr),
    .req_addr(aa),.req_wdata(ad),.req_strb(abe),.rsp_valid(rv),.rsp_rdata(rd),.rsp_error(re),
@@ -187,12 +193,12 @@ module k9gba_top(
    .mem_write(bw),.mem_addr(ba),.mem_wdata(bd),.mem_strb(bs),
    .mem_done(brv),.mem_rdata(brd),.mem_error(bre),.dirty(flash_dirty),.dirty_clear(dirty_clear));
  wire mv,mq,mw,mrv,merr;wire [20:0]ma;wire [31:0]md,mrd;
- gba_masked_memory masked(.clk(clk),.rst(rst),.req_valid(bv),.req_ready(bq),.req_write(bw),
+ gba_masked_memory #(.WORD_CACHE_ENABLE(1)) masked(.clk(clk),.rst(rst),.req_valid(bv),.req_ready(bq),.req_write(bw),
    .req_addr(ba),.req_wdata(bd),.req_wstrb(bs),.rsp_valid(brv),.rsp_ready(1'b1),
    .rsp_rdata(brd),.rsp_error(bre),.faulted(backend_fault),.mem_req_valid(mv),.mem_req_ready(mq),
    .mem_req_write(mw),.mem_req_addr(ma),.mem_req_wdata(md),.mem_rsp_valid(mrv),
    .mem_rsp_rdata(mrd),.mem_rsp_error(merr));
- sdram_gba_packed memory(.clk(clk),.rst(rst),.req_valid(mv),.req_ready(mq),.req_write(mw),
+ sdram_gba_packed #(.FREQ(SYSTEM_HZ)) memory(.clk(clk),.rst(rst),.req_valid(mv),.req_ready(mq),.req_write(mw),
    .req_addr(ma),.req_wdata(md),.rsp_valid(mrv),.rsp_rdata(mrd),.rsp_error(merr),
    .busy(busy),.refresh_count(),.SDRAM_DQ(sdram_dq),.SDRAM_A(sdram_addr),.SDRAM_BA(sdram_ba),
    .SDRAM_nRAS(sdram_ras_n),.SDRAM_nCAS(sdram_cas_n),.SDRAM_nWE(sdram_we_n));
