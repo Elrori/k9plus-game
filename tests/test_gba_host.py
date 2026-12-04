@@ -31,6 +31,9 @@ class GbaHostTests(unittest.TestCase):
         info=gba.info(Board())
         self.assertTrue(info['miss_profile_supported'])
         self.assertEqual([info[n] for n in ('profile_map','profile_token','profile_transfer','profile_fill')],[11,22,33,44])
+        for build in (0x6b0ac009,0x6b0af009,0x6b0a0009):
+            struct.pack_into('<I',raw,30,build)
+            self.assertTrue(gba.info(Board())['miss_profile_supported'])
     def test_zip_disguised_as_gba(self):
         with self.assertRaisesRegex(ValueError,'ZIP'):gba.validate_rom(b'PK\x03\x04'+bytes(256))
     def test_checksum(self):

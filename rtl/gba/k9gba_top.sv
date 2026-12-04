@@ -1,4 +1,4 @@
-module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1, GBA_CACHE_WAYS = 4)(
+module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1, GBA_CACHE_WAYS = 4, GBA_ORIGINAL_PACE = 1)(
  input wire clk_25m,input wire [3:0]key_n,output wire [1:0]led,
  input wire pad_uart_rx,
  output wire tmds_clk_p,tmds_clk_n,output wire [2:0]tmds_d_p,tmds_d_n,
@@ -57,13 +57,16 @@ module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1, GBA_CACHE_WAYS = 4)(
  wire sd_init_req,sd_host_req,sd_host_write;wire [31:0]sd_host_lba;
  wire [8:0]sd_waddr;wire [7:0]sd_wdata;
  wire sd_ready,sd_busy,sd_done,sd_error,sdhc,sd_valid;wire [7:0]sd_data;
- wire pause_request,cache_fault,paused,core_mclk,core_fclk;
+ wire pause_request,cache_fault,paused,request_paused,core_mclk,core_fclk;
  wire [31:0]cache_hits,cache_misses;
  // Finish the loading 1->0 handshake before an already-open menu can
  // gate the core. Otherwise the ungated boot counter expires while the
  // memory core never observes loading, leaving gbaon low after resume.
- gba_clock_pause clock_pause(.mclk(clk16),.fclk(fclk),.run(run&&!ext_reset&&boot[3]),.pause_request(pause_request||runtime_pause),
-   .core_mclk(core_mclk),.core_fclk(core_fclk),.paused(paused));
+ // Keep memory/SD clocks and phase relationships; pace all emulated logic
+ // to the original 2^24 cycles/s using uniformly distributed clock groups.
+ gba_clock_pause #(.SOURCE_HZ(17_187_500),.TARGET_HZ(GBA_FAST_CLOCK&&GBA_ORIGINAL_PACE ? 16_777_216 : 0))
+   clock_pause(.mclk(clk16),.fclk(fclk),.run(run&&!ext_reset&&boot[3]),.pause_request(pause_request||runtime_pause),
+   .core_mclk(core_mclk),.core_fclk(core_fclk),.paused(paused),.request_paused(request_paused));
  wire hv,hr,hw,hd;wire [20:0]ha;wire [31:0]hwd,hrd;wire [3:0]hs;
  wire busy,fault;wire [31:0]transactions,frames,pixels;
  wire [31:0]frames_sys,pixels_sys;
@@ -90,8 +93,8 @@ module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1, GBA_CACHE_WAYS = 4)(
    .flash_wp_n(flash_wp_n),.flash_hold_n(flash_hold_n),.op_go(fl_go),.op(fl_op),.addr(fl_addr),.rd_len(fl_len),
    .busy(),.done(fl_done),.info(fl_info),.rd_data(fl_rd),.rd_valid(fl_valid),.wr_idx(fl_idx),.wr_data(shell_wdata));
  k9_iprog iprog(.clk(clk),.go(iprog_go),.addr(iprog_addr),.raw_we(icap_we),.raw_idx(icap_idx),.raw_word(icap_word),.raw_n(icap_n));
- // v7 is the low-resource performance branch; not a sealed board release.
- localparam [31:0] PERF_BUILD_ID=GBA_FAST_CLOCK ? 32'h6b0af008 : 32'h6b0a0008;
+ // v9: original-rate pacing; f009 retains an explicit unpaced comparison.
+ localparam [31:0] PERF_BUILD_ID=GBA_FAST_CLOCK ? (GBA_ORIGINAL_PACE ? 32'h6b0ac009 : 32'h6b0af009) : 32'h6b0a0009;
  k9_system #(.CLK_HZ(SYSTEM_HZ),.BUILD_ID(PERF_BUILD_ID),.CORE_TYPE(4),.MAX_ROM_BYTES(33554432)) system(
    .clk(clk),.rst(rst),.key_n(key_n),.pad_uart_rx(pad_uart_rx),.rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),
    .tx_din(tx_data),.tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.eth_activity(1'b0),
@@ -115,7 +118,7 @@ module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1, GBA_CACHE_WAYS = 4)(
    .ext_packet_addr(ext_packet_addr),.ext_packet_data(ext_packet_data),.ext_reply_done(ext_reply_done),
    .ext_reply_code(ext_reply_code),.ext_reply_len(ext_reply_len),.ext_reply_addr(ext_reply_addr),.ext_reply_data(ext_reply_data),
    .ext_flush_req(ext_flush),.ext_flush_done(ext_flushed),.ext_reset(ext_reset));
- gba_native_runtime #(.BUILD_ID(PERF_BUILD_ID)) runtime(.clk(clk),.rst(rst),.load_req(ext_load),.menu_on(menu_on),.paused(paused),.mem_busy(busy),.fault(fault|cache_fault),
+ gba_native_runtime #(.BUILD_ID(PERF_BUILD_ID)) runtime(.clk(clk),.rst(rst),.load_req(ext_load),.menu_on(menu_on),.paused(request_paused),.mem_busy(busy),.fault(fault|cache_fault),
    .quiescent(bridge_quiet),.flush_req(ext_flush),.flush_done(ext_flushed),
    .rom_cluster(ext_cluster),.file_size(ext_size),.fat_lba(ext_fat),.fat_size(ext_fatsize),.data_lba(data_first),.data_end(data_end),
    .rom_dir(ext_dir),.last_cluster(ext_last),.spc(ext_spc),.nfats(ext_nfats),.load_done(ext_done),.load_error(ext_error),

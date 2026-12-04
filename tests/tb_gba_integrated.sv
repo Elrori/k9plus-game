@@ -1,17 +1,18 @@
 `timescale 1ns/1ps
 module tb_gba_integrated;
- parameter integer FAST=1, WAYS=1;
+ parameter integer FAST=1, WAYS=1, PACE=0;
  localparam real MT=FAST ? (1.0e9*48/825000000) : 60.0;
  reg raw16=0,raw50=0,run=0,menu=1;integer halfcount=0; always #(MT/6) begin raw50=~raw50; halfcount=halfcount+1; if(halfcount==3)begin raw16=~raw16;halfcount=0;end end
- wire clk16,clk50,paused,pause_req;
+ wire clk16,clk50,paused,pause_req,request_paused;
  reg [2:0]rs=0;reg [3:0]boot=0;
  always @(posedge raw16)begin
    rs<={rs[1:0],run};
    if(!rs[2])boot<=0;else if(!(&boot))boot<=boot+1;
  end
  wire resetn=rs[2];wire [2:0]loading=rs[2]&&!boot[3]?3'd1:3'd0;
- gba_clock_pause gate(.mclk(raw16),.fclk(raw50),.run(run&&boot[3]),.pause_request(menu||pause_req),
-   .core_mclk(clk16),.core_fclk(clk50),.paused(paused));
+ gba_clock_pause #(.TARGET_HZ(FAST&&PACE ? 16777216 : 0))
+   gate(.mclk(raw16),.fclk(raw50),.run(run&&boot[3]),.pause_request(menu||pause_req),
+   .core_mclk(clk16),.core_fclk(clk50),.paused(paused),.request_paused(request_paused));
  reg clk=0,rst=1;always #(FAST ? (1.0e9/137500000) : 7.5) clk=~clk;
  wire on;wire [27:0]pc;
  wire [25:2]a;wire [31:0]d;wire [31:0]q[1:3];wire rd,wr;wire [3:0]be;wire [1:0]port;
@@ -76,7 +77,7 @@ module tb_gba_integrated;
   for(integer i=0;i<32768;i++) model.memory[21'h1f0000+i]=32'hffffffff;
   repeat(6)@(negedge clk);rst=0;wait(!busy);
   repeat(6)@(negedge raw16);run=1;
-  wait(paused);repeat(6)@(negedge raw16);
+  wait(request_paused);repeat(6)@(negedge raw16);
   if(!on)$fatal(1,"loading handshake");menu=0;
  end
  always @(posedge clk)begin

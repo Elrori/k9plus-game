@@ -72,7 +72,7 @@ def info(board):
                 profile_cycles=struct.unpack_from('<I',data,100)[0],
                 audio_samples=struct.unpack_from('<I',data,104)[0],
                 audio_underruns=struct.unpack_from('<I',data,108)[0],
-                miss_profile_supported=status.build_id in (0x6b0af008,0x6b0a0008),
+                miss_profile_supported=status.build_id in (0x6b0af008,0x6b0a0008,0x6b0ac009,0x6b0af009,0x6b0a0009),
                 profile_map=struct.unpack_from('<I',data,112)[0],
                 profile_token=struct.unpack_from('<I',data,116)[0],
                 profile_transfer=struct.unpack_from('<I',data,120)[0],

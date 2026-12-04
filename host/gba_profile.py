@@ -14,7 +14,8 @@ import k9game
 SYSTEM_HZ = 200_000_000 / 3
 CORE_HZ = 50_000_000 / 3
 CLOCK_PROFILES = {'legacy': (SYSTEM_HZ, CORE_HZ),
-                  'performance': (68_750_000, 17_187_500)}
+                  'performance': (68_750_000, 17_187_500),
+                  'original': (68_750_000, 16_777_216)}
 GBA_HZ = 16_777_216
 FRAME_CYCLES = 280_896
 COUNTERS = ('profile_cycles', 'profile_stalls', 'frames', 'transactions',
@@ -42,7 +43,8 @@ def summarize(samples, system_hz=SYSTEM_HZ, core_hz=CORE_HZ):
             reason = 'menu/stopped/fault interval'
         else:
             delta = {k: (b[k] - a[k]) & 0xffffffff for k in COUNTERS}
-            # The profiler assumes current 66.667MHz firmware unless overridden.
+            # The explicit profile selects the ungated system clock and the
+            # effective core rate (after pacing, before SD/menu pauses).
             # Menu entry, F5, counter resets and unsupported firmware invalidate
             # a window. Small clock/UDP timing variation is allowed.
             observed = delta['profile_cycles'] / dt
@@ -79,6 +81,7 @@ def summarize(samples, system_hz=SYSTEM_HZ, core_hz=CORE_HZ):
     if not elapsed:
         return result
     stalls = totals['profile_stalls'] / totals['profile_cycles']
+    fpga_seconds = totals['profile_cycles'] / system_hz
     requests = totals['hits'] + totals['misses']
     result.update(sd_pause_fraction=stalls,
         max_sample_interval_sd_pause_fraction=max_interval_stall,
@@ -86,6 +89,9 @@ def summarize(samples, system_hz=SYSTEM_HZ, core_hz=CORE_HZ):
         sd_pause_us_per_miss=(totals['profile_stalls'] / system_hz * 1e6 / totals['misses']
                               if totals['misses'] else None),
         observed_system_hz=totals['profile_cycles'] / elapsed,
+        fpga_elapsed_seconds=fpga_seconds,
+        completed_ppu_frames_per_fpga_second=totals['frames'] / fpga_seconds,
+        channel_a_requests_per_fpga_second=totals['audio_samples'] / fpga_seconds,
         completed_ppu_frames_per_second=totals['frames'] / elapsed,
         model_ppu_fps_if_only_clock_and_sd_limited=core_hz / FRAME_CYCLES * (1-stalls),
         model_time_ratio_to_gba_if_only_clock_and_sd_limited=core_hz / GBA_HZ * (1-stalls),
@@ -155,6 +161,8 @@ def main():
         'A paused sample can be a normal SD miss; running and cycle progress classify windows.',
         'Misses crossing window boundaries make per-miss latency an estimate, not a histogram.',
         'Game scene and timer rate must match for audio sample-rate comparisons.',
+        'original profile uses 16,777,216 effective core cycles/s; physical source remains 17.1875 MHz.',
+        'FPGA-normalized rates assume the nominal board oscillator; they are not an external frequency measurement.',
     ]
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + chr(10), encoding='utf-8')

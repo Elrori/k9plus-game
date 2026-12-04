@@ -1,5 +1,28 @@
 # 交接单（HANDOFF）
 
+## 2026-12-04：GBA真机节拍校准已上板
+
+- 在四路缓存版基础上新增均匀有理数时钟门控，GBA_ORIGINAL_PACE默认1。
+  物理17.1875/51.5625/68.75MHz及SD SPI不变，有效核心16.777216MHz。
+  每41/42个源周期跳过完整1:3时钟组，23-bit累加器，无帧尾集中等待。
+- 暂停语义分开：bridge/video使用包含调速间隙的paused；runtime维护/
+  存档使用request_paused，避免单周期调速错误授权内存访问。
+- 新bit 6b0ac009已临时JTAG；宝可梦原generation5在实验室外运行。
+  180秒PPU59.72595fps，三次早期缺页共1.894ms；后149.864秒零缺页/
+  暂停，59.727521fps（目标59.72750057），音频A13378.958请求/s，新增欠载0。
+  128次运行期内存读均拒绝，菜单暂停/维护读/恢复实测通过。
+- 整片28864LUT/19876FF/73.5BRAM/47DSP，setup+0.480ns、hold+0.053ns、
+  pulse+0.264ns；门控CE单独STA通过，23个相位寄存器、零黑盒、RAM8/2。
+  73主机测试、长周期精确节拍/实际MMCM/4500次门控bridge检查、平台/
+  native/save回归及宝可梦真实核心启动3游戏帧仿真通过。
+- 六份SAV哈希、21项目录记录/簇链、MBR前后相同；按键释放、fault/save_error=0。
+  **仍是易失JTAG，Flash保持6b0af007**；没有更改NES/GB/默认发布包。
+- bit: build/gba_pace_20261204/full/k9gba.bit；SHA256
+  7a0ae7da67f0f79bf7b57d6f36bd48eb142b26e8ead1ae3f82851b35765b316a。
+  sealed/check及独立routed验证完成。说明docs/GBA_ORIGINAL_PACE_20261204.md。
+  本次校准名义模拟节拍，不是外部晶振频率测量、逐指令精度或HDMI音频认证。
+  host/gba_profile.py测本版使用--clock-profile original。
+
 ## 2026-12-04：四路 ROM 缓存实板 A/B 已通过
 
 - 分支 codex/gba-low-resource-performance；新候选 `6b0af008` 已临时 JTAG

@@ -18,6 +18,21 @@ def sample(seconds, cycles, stalls=0, **kwargs):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_original_profile_nominal_rate(self):
+        system, core = profile.CLOCK_PROFILES['original']
+        result = profile.summarize([sample(0, 0), sample(1, 68750000)], system, core)
+        self.assertEqual(result['model_time_ratio_to_gba_if_only_clock_and_sd_limited'], 1)
+        self.assertAlmostEqual(result['model_ppu_fps_if_only_clock_and_sd_limited'], 59.72750056960583)
+        self.assertFalse(result['original_speed_certified'])
+
+    def test_fpga_rates_exclude_host_polling_jitter(self):
+        result = profile.summarize([sample(0, 0), sample(1.02, 68750000, frames=60, audio_samples=13379)],
+                                   *profile.CLOCK_PROFILES['original'])
+        self.assertEqual(result['fpga_elapsed_seconds'], 1)
+        self.assertEqual(result['completed_ppu_frames_per_fpga_second'], 60)
+        self.assertEqual(result['channel_a_requests_per_fpga_second'], 13379)
+        self.assertAlmostEqual(result['completed_ppu_frames_per_second'], 60/1.02)
+
     def test_miss_stage_breakdown_and_wrap(self):
         first=sample(0,0,miss_profile_supported=True,profile_map=0xfffffff0,
                      profile_token=0,profile_transfer=0,profile_fill=0)
