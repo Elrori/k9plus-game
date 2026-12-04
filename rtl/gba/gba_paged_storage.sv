@@ -1,6 +1,6 @@
 // Native loader validates FAT and builds one LBA per ROM sector at 0x700000.
 // Runtime misses are read-only; saves/host writes require paused maintenance.
-module gba_paged_storage #(parameter CACHE_LINES=8192, SD_FAST_LOW=2)(
+module gba_paged_storage #(parameter CACHE_LINES=8192, SD_FAST_LOW=2, CACHE_WAYS=1)(
  input wire clk,rst,run,paged,
  input wire [25:0]rom_size,input wire [31:0]data_first,data_end,
  input wire req_valid,output wire req_ready,input wire req_write,req_rom,
@@ -17,7 +17,8 @@ module gba_paged_storage #(parameter CACHE_LINES=8192, SD_FAST_LOW=2)(
  output wire [7:0]sd_data,output wire sd_valid,
  output wire sd_cs_n,sd_sck,sd_mosi,input wire sd_miso,
  output wire pause_request,output wire cache_fault,
- output wire [31:0]hits,misses
+ output wire [31:0]hits,misses,
+ output reg [31:0]profile_map=0,profile_token=0,profile_transfer=0,profile_fill=0
 );
  wire cv,cq,crv,cre,cmv,cmq,cmw,cmrv,cmre,csq,csr;
  wire [20:0]cma;wire [31:0]cmd,crd;wire [15:0]sector;
@@ -38,7 +39,7 @@ module gba_paged_storage #(parameter CACHE_LINES=8192, SD_FAST_LOW=2)(
  assign rsp_rdata=crv?crd:mem_rdata;
  assign rsp_error=crv?cre:mem_error;
  wire sd_stream,sd_stream_done,sd_stream_error;
- gba_rom_cache #(.CACHE_LINES(CACHE_LINES)) cache(
+ gba_rom_cache #(.CACHE_LINES(CACHE_LINES),.WAYS(CACHE_WAYS)) cache(
    .clk(clk),.rst(rst||!run),.req_valid(cv),.req_ready(cq),
    .req_addr(req_rom_addr),.rom_size(rom_size),
    .rsp_valid(crv),.rsp_ready(1'b1),.rsp_rdata(crd),.rsp_error(cre),
@@ -61,6 +62,21 @@ module gba_paged_storage #(parameter CACHE_LINES=8192, SD_FAST_LOW=2)(
  localparam IDLE=0,MAP_REQ=1,MAP_WAIT=2,CARD_REQ=3,CARD_WAIT=4,MAP_ERROR=5;
  reg [2:0]state=IDLE;reg [15:0]sector_q;reg [31:0]lba_q;
  reg card_read=0;wire card_done,card_error,card_valid,card_busy,card_ready;
+ reg saw_data=0;
+ always @(posedge clk)begin
+   if(rst||!run)begin
+     profile_map<=0;profile_token<=0;profile_transfer<=0;profile_fill<=0;saw_data<=0;
+   end else begin
+     if(state!=CARD_WAIT)saw_data<=0;
+     else if(card_valid)saw_data<=1;
+     if(missing)begin
+       if(state==MAP_REQ||state==MAP_WAIT||state==CARD_REQ)profile_map<=profile_map+1;
+       else if(state==CARD_WAIT&&!saw_data)profile_token<=profile_token+1;
+       else if(state==CARD_WAIT)profile_transfer<=profile_transfer+1;
+       else profile_fill<=profile_fill+1;
+     end
+   end
+ end
  assign csr=state==IDLE&&card_ready&&run&&paged;
  always @(posedge clk)begin
    card_read<=0;

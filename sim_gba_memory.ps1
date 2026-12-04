@@ -6,6 +6,7 @@ $cases = @(
     @{ Name = "masked"; Top = "tb_gba_masked_memory"; Rtl = @("gba_masked_memory"); Pass = "TB_GBA_MASKED_MEMORY_PASS" },
     @{ Name = "word_cache"; Top = "tb_gba_word_cache"; Rtl = @("gba_masked_memory"); Pass = "TB_GBA_WORD_CACHE_PASS" },
     @{ Name = "cache"; Top = "tb_gba_rom_cache"; Rtl = @("gba_rom_cache"); Pass = "GBA_ROM_CACHE_PASS" },
+    @{ Name = "cache_assoc"; Top = "tb_gba_rom_cache_assoc"; Rtl = @("gba_rom_cache"); Pass = "GBA_ROM_CACHE_ASSOC_PASS" },
     @{ Name = "sdram_cl2"; Top = "tb_gba_sdram"; Rtl = @("gba_masked_memory", "sdram_gba_packed"); Pass = "TB_GBA_SDRAM_PASS FREQ=66666667 CL=2" },
     @{ Name = "sdram_cl3"; Top = "tb_gba_sdram"; Rtl = @("gba_masked_memory", "sdram_gba_packed"); Generics = @('CL=3'); Pass = "TB_GBA_SDRAM_PASS FREQ=66666667 CL=3" },
     @{ Name = "sdram_50"; Top = "tb_gba_sdram"; Rtl = @("gba_masked_memory", "sdram_gba_packed"); Generics = @('FREQ=50000000'); Pass = "TB_GBA_SDRAM_PASS FREQ=50000000 CL=2" },

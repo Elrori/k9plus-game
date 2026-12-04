@@ -18,6 +18,16 @@ def sample(seconds, cycles, stalls=0, **kwargs):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_miss_stage_breakdown_and_wrap(self):
+        first=sample(0,0,miss_profile_supported=True,profile_map=0xfffffff0,
+                     profile_token=0,profile_transfer=0,profile_fill=0)
+        last=sample(1,68750000,687500,miss_profile_supported=True,profile_map=16,
+                    profile_token=100000,profile_transfer=500000,profile_fill=87468)
+        result=profile.summarize([first,last],68750000,17187500)
+        self.assertEqual(result['miss_stages']['cycles']['profile_map'],32)
+        self.assertEqual(sum(result['miss_stages']['cycles'].values()),687500)
+        self.assertAlmostEqual(sum(result['miss_stages']['seconds'].values()),.01)
+
     def test_performance_profile_budget(self):
         system, core = profile.CLOCK_PROFILES['performance']
         result = profile.summarize([sample(0, 0), sample(1, 68750000, 687500)],
@@ -25,6 +35,17 @@ class ProfileTests(unittest.TestCase):
         self.assertAlmostEqual(result['sd_pause_fraction'], .01)
         self.assertGreater(result['model_time_ratio_to_gba_if_only_clock_and_sd_limited'], 1)
         self.assertFalse(result['original_speed_certified'])
+
+    def test_torn_stage_counter_does_not_inflate_time(self):
+        first=sample(0,0,miss_profile_supported=True,profile_map=100,
+                     profile_token=0,profile_transfer=0,profile_fill=0)
+        last=sample(1,68750000,687500,miss_profile_supported=True,profile_map=99,
+                    profile_token=100000,profile_transfer=500000,profile_fill=87468)
+        result=profile.summarize([first,last],68750000,17187500)
+        self.assertEqual(result['valid_seconds'],1)
+        self.assertEqual(result['miss_stages']['valid_seconds'],0)
+        self.assertEqual(len(result['miss_stages']['skipped_intervals']),1)
+        self.assertEqual(sum(result['miss_stages']['cycles'].values()),0)
 
     def test_sd_fraction_and_audio_are_separate(self):
         result = profile.summarize([sample(0, 0), sample(1, 66666667, 666667,

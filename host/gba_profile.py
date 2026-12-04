@@ -19,6 +19,7 @@ GBA_HZ = 16_777_216
 FRAME_CYCLES = 280_896
 COUNTERS = ('profile_cycles', 'profile_stalls', 'frames', 'transactions',
             'hits', 'misses', 'audio_samples', 'audio_underruns')
+STAGE_COUNTERS = ('profile_map','profile_token','profile_transfer','profile_fill')
 
 
 def summarize(samples, system_hz=SYSTEM_HZ, core_hz=CORE_HZ):
@@ -26,6 +27,9 @@ def summarize(samples, system_hz=SYSTEM_HZ, core_hz=CORE_HZ):
     elapsed = 0.0
     skipped = []
     max_interval_stall = 0.0
+    stage_totals = dict.fromkeys(STAGE_COUNTERS, 0)
+    stage_seconds = 0.0
+    stage_skipped = []
     for first, last in zip(samples, samples[1:]):
         dt = last['seconds'] - first['seconds']
         a, b = first['status'], last['status']
@@ -54,6 +58,19 @@ def summarize(samples, system_hz=SYSTEM_HZ, core_hz=CORE_HZ):
         elapsed += dt
         for k in COUNTERS:
             totals[k] += delta[k]
+        if a.get('miss_profile_supported') and b.get('miss_profile_supported'):
+            stages = {k: (b[k]-a[k]) & 0xffffffff for k in STAGE_COUNTERS}
+            # Live byte serialization can tear a counter at rollover. Do not
+            # turn a small backwards read into billions of measured clocks.
+            tolerance = max(4096, int(.01 * delta['profile_cycles']))
+            if (any(v > delta['profile_cycles'] + tolerance for v in stages.values()) or
+                    abs(sum(stages.values())-delta['profile_stalls']) > tolerance):
+                stage_skipped.append(dict(start=first['seconds'], end=last['seconds'],
+                                          reason='inconsistent live stage counters'))
+            else:
+                for k in STAGE_COUNTERS:
+                    stage_totals[k] += stages[k]
+                stage_seconds += dt
         max_interval_stall = max(max_interval_stall,
             delta['profile_stalls'] / delta['profile_cycles'])
     result = dict(valid_seconds=elapsed, skipped_intervals=skipped, deltas=totals,
@@ -77,6 +94,10 @@ def summarize(samples, system_hz=SYSTEM_HZ, core_hz=CORE_HZ):
         backend_transactions_per_second=totals['transactions'] / elapsed,
         channel_a_sample_requests_per_second=totals['audio_samples'] / elapsed,
         channel_a_underruns=totals['audio_underruns'])
+    if stage_seconds or stage_skipped:
+        result['miss_stages'] = dict(valid_seconds=stage_seconds, skipped_intervals=stage_skipped, cycles=stage_totals,
+            seconds={k:v/system_hz for k,v in stage_totals.items()},
+            notes='map includes arbitration; token includes command/first byte; transfer includes CRC/release; fill includes remaining cache response. Live counters are not atomic snapshots.')
     return result
 
 

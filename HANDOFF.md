@@ -1,5 +1,36 @@
 # 交接单（HANDOFF）
 
+## 2026-12-04：四路 ROM 缓存实板 A/B 已通过
+
+- 分支 codex/gba-low-resource-performance；新候选 `6b0af008` 已临时 JTAG
+  运行。4 MiB 数据缓存不扩容，改为2048组×4路、成功填充后轮转替换。
+- 同一宝可梦 ROM CRC A4BB8693、同一generation5、同一实验室外读档落点
+  各120秒：缺页31918→22，SD暂停14.116%→0.0114%，PPU52.55→61.18fps，
+  A通道新增欠载均0。新版本22次缺页均在前25秒，之后约95秒零缺页。
+  另一次门口附近180秒预热后零缺页/暂停。旧版回切已复现慢速。
+- 实测单次冷缺页约548us：等首字节256us、传输262us、填充30us；因此优先
+  降冲突有效，未改SD时钟或4bit总线。未采集miss地址trace/HDMI音频。
+- 整片28909 LUT（比007多74）、19862 FF（多183）、73.5/75 BRAM（不变）、
+  DSP47。Setup+0.318ns/hold+0.034ns/pulse+0.264ns，RAM保留8/2，DRC无错误。
+- 缓存373/746检查、WAYS1/2/4完整内存路径、平台/native/save回归、71主机
+  测试及宝可梦真实核心启动3帧仿真通过。细节和限制见
+  docs/GBA_ASSOC_CACHE_20261204.md，证据build/gba_assoc_20261204/。
+- 当前板上008在实验室门口运行、fault/save_error=0、generation5；六份SAV
+  内容、21项目录记录/簇链和MBR在JTAG往返前后完全一致。
+- **Flash仍为007**，未改NES/GB和默认发布包；掉电/跨核会回旧版。当前
+  保留17.1875MHz，零暂停约快真机2.45%，不是精确原速认证。可直接试听。
+- 候选bit：build/gba_assoc_20261204/full/k9gba.bit，SHA256
+  5a4412ab3779a89e0a2783ac08777d29312bc7aaab8288fa9a6a9e233c53f028。
+  accepted_build.json已封存并复核，后续固化先完成听感/更多场景验收。
+
+## 2026-12-04：性能版固化与宝可梦 BGM 变速定位
+
+- 当前分支 codex/gba-low-resource-performance。release 6b0af007 已固化 GBA 槽 0x800000，完整槽读回、尾部保护及 Flash 启动通过；NES/GB 未改。备份/报告：build/firmware_deploy/gba_perf_20261204_192606/。
+- 用户进入宝可梦后报告音乐逐渐慢再变快。本轮只读 0x70 两次采样（180s/120s），SD pause 8.39%/8.63%、单次缺页均约550us、A FIFO 新增欠载均0。PPU约56fps，与SD暂停预测一致。
+- 按FPGA计时的音频速率与SD pause相关系数-0.999997；扣除暂停后A采样节拍稳定。主因是缺页冻结整机造成模拟时间伸缩；不能据A通道计数排除全部音频问题。
+- 优先补miss地址/替换tag和分段延迟，再比较缓存策略；单SPI提频收益有限，4-bit的DAT1/DAT2接线未确认。详见 docs/GBA_AUDIO_DIAGNOSIS_20261204.md。
+- 本轮定位未暂停/重启/切游戏/烧写；结束仍运行6b0af007、ROM CRC A4BB8693、fault=false、save_error=0、generation5。尚未修复或做新固件A/B。
+
 最后更新：2026-11-29。新接手的人先读本文件，再读 README.md 和 docs/PROTOCOL.md。
 
 ## 最新：游戏中心默认固化包已接入 DOOM 修复（2026-11-29）

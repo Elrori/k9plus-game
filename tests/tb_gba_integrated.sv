@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 module tb_gba_integrated;
- parameter integer FAST=1;
+ parameter integer FAST=1, WAYS=1;
  localparam real MT=FAST ? (1.0e9*48/825000000) : 60.0;
  reg raw16=0,raw50=0,run=0,menu=1;integer halfcount=0; always #(MT/6) begin raw50=~raw50; halfcount=halfcount+1; if(halfcount==3)begin raw16=~raw16;halfcount=0;end end
  wire clk16,clk50,paused,pause_req;
@@ -37,7 +37,7 @@ module tb_gba_integrated;
  .req_valid(av),.req_ready(aq),.req_write(aw),.req_addr(aa),.req_wdata(ad),.req_strb(abe),
  .rsp_valid(arv),.rsp_rdata(ard),.rsp_error(ae),.req_rom(rom),.req_rom_addr(ra));
  always @(posedge clk)if(arv&&ae)$fatal(1,"memory path returned error");
- gba_paged_storage #(.SD_FAST_LOW(FAST ? 3 : 2)) storage(.clk(clk),.rst(rst),.run(run),.paged(1'b1),
+ gba_paged_storage #(.SD_FAST_LOW(FAST ? 3 : 2),.CACHE_WAYS(WAYS)) storage(.clk(clk),.rst(rst),.run(run),.paged(1'b1),
  .rom_size(26'd33554432),.data_first(32'd100),.data_end(32'd100000),
  .req_valid(av),.req_ready(aq),.req_write(aw),.req_rom(rom),.req_rom_addr(ra),.req_addr(aa),
  .req_wdata(ad),.req_strb(abe),.rsp_valid(arv),.rsp_rdata(ard),.rsp_error(ae),

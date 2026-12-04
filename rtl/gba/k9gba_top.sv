@@ -1,4 +1,4 @@
-module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1)(
+module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1, GBA_CACHE_WAYS = 4)(
  input wire clk_25m,input wire [3:0]key_n,output wire [1:0]led,
  input wire pad_uart_rx,
  output wire tmds_clk_p,tmds_clk_n,output wire [2:0]tmds_d_p,tmds_d_n,
@@ -91,7 +91,7 @@ module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1)(
    .busy(),.done(fl_done),.info(fl_info),.rd_data(fl_rd),.rd_valid(fl_valid),.wr_idx(fl_idx),.wr_data(shell_wdata));
  k9_iprog iprog(.clk(clk),.go(iprog_go),.addr(iprog_addr),.raw_we(icap_we),.raw_idx(icap_idx),.raw_word(icap_word),.raw_n(icap_n));
  // v7 is the low-resource performance branch; not a sealed board release.
- localparam [31:0] PERF_BUILD_ID=GBA_FAST_CLOCK ? 32'h6b0af007 : 32'h6b0a0007;
+ localparam [31:0] PERF_BUILD_ID=GBA_FAST_CLOCK ? 32'h6b0af008 : 32'h6b0a0008;
  k9_system #(.CLK_HZ(SYSTEM_HZ),.BUILD_ID(PERF_BUILD_ID),.CORE_TYPE(4),.MAX_ROM_BYTES(33554432)) system(
    .clk(clk),.rst(rst),.key_n(key_n),.pad_uart_rx(pad_uart_rx),.rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),
    .tx_din(tx_data),.tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.eth_activity(1'b0),
@@ -129,7 +129,9 @@ module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1)(
    .reply_len(ext_reply_len),.reply_addr(ext_reply_addr),.reply_data(ext_reply_data),.pc(pc),.frames(frames_sys),.pixels(pixels_sys),
    .transactions(transactions),.hits(cache_hits),.misses(cache_misses),.fb_data(fb_data),.fb_valid(fb_valid),.fb_request(fb_request),.fb_addr(fb_addr),
    .ee_addr(ee_addr),.ee_wdata(ee_wdata),.ee_we(ee_we),.ee_rdata(ee_rdata),.dirty(cart_dirty|flash_dirty),.dirty_clear(dirty_clear),
-   .profile_stalls(profile_stalls),.profile_cycles(profile_cycles),.audio_samples(audio_samples),.audio_underruns(audio_underruns));
+   .profile_stalls(profile_stalls),.profile_cycles(profile_cycles),.audio_samples(audio_samples),.audio_underruns(audio_underruns),
+   .profile_map(profile_map),.profile_token(profile_token),.profile_transfer(profile_transfer),.profile_fill(profile_fill));
+ wire [31:0]profile_map,profile_token,profile_transfer,profile_fill;
  reg [31:0]profile_stalls=0,profile_cycles=0;
  always @(posedge clk)begin
    if(!run)begin profile_stalls<=0;profile_cycles<=0;end
@@ -174,7 +176,7 @@ module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1)(
    .rsp_valid(rv),.rsp_rdata(rd),.rsp_error(re),.fault(fault),.transactions(transactions),
    .req_rom(req_rom),.req_rom_addr(req_rom_addr),.req_host(req_host),.quiescent(bridge_quiet));
  wire pv,pq,pw,prv,pre;wire [20:0]pa;wire [31:0]pd,prd;wire [3:0]ps;
- gba_paged_storage #(.SD_FAST_LOW(GBA_FAST_CLOCK ? 3 : 2)) storage(.clk(clk),.rst(rst),.run(run),.paged(paged),
+ gba_paged_storage #(.SD_FAST_LOW(GBA_FAST_CLOCK ? 3 : 2),.CACHE_WAYS(GBA_CACHE_WAYS)) storage(.clk(clk),.rst(rst),.run(run),.paged(paged),
    .rom_size(rom_size),.data_first(data_first),.data_end(data_end),
    .req_valid(av),.req_ready(aq),.req_write(aw),.req_rom(req_rom),.req_rom_addr(req_rom_addr),
    .req_addr(aa),.req_wdata(ad),.req_strb(abe),.rsp_valid(rv),.rsp_rdata(rd),.rsp_error(re),
@@ -185,7 +187,8 @@ module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1)(
    .sd_host_blocks(runtime_busy?runtime_blocks:8'd1),.sd_host_next(runtime_next),.sd_block_done(sd_block_done),
    .sd_ready(sd_ready),.sd_busy(sd_busy),.sd_done(sd_done),.sd_error(sd_error),.sdhc(sdhc),
    .sd_data(sd_data),.sd_valid(sd_valid),.sd_cs_n(sd_cs_n),.sd_sck(sd_sck),.sd_mosi(sd_mosi),.sd_miso(sd_miso),
-   .pause_request(pause_request),.cache_fault(cache_fault),.hits(cache_hits),.misses(cache_misses));
+   .pause_request(pause_request),.cache_fault(cache_fault),.hits(cache_hits),.misses(cache_misses),
+   .profile_map(profile_map),.profile_token(profile_token),.profile_transfer(profile_transfer),.profile_fill(profile_fill));
  wire bv,bq,bw,brv,bre;wire [20:0]ba;wire [31:0]bd,brd;wire [3:0]bs;
  gba_backup_flash backup(.clk(clk),.rst(rst),.reset_cart(!run),.bypass(req_host),.backup_type(backup_type),
    .req_valid(pv),.req_ready(pq),.req_write(pw),.req_addr(pa),.req_wdata(pd),.req_strb(ps),

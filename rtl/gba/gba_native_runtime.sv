@@ -23,7 +23,8 @@ module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0005)(
  input wire [15:0]fb_data,input wire fb_valid,output logic fb_request=0,output logic [15:0]fb_addr=0,
  output wire [12:0]ee_addr,output wire [7:0]ee_wdata,output wire ee_we,input wire [7:0]ee_rdata,
  input wire dirty,output wire dirty_clear,
- input wire [31:0]profile_stalls,profile_cycles,audio_samples,audio_underruns
+ input wire [31:0]profile_stalls,profile_cycles,audio_samples,audio_underruns,
+ input wire [31:0]profile_map,profile_token,profile_transfer,profile_fill
 );
  localparam IDLE=0,INIT=1,INIT_WAIT=2,ROM_SECTOR=3,ROM_MAP=4,ROM_MAP_WAIT=5,
    ROM_SCAN=6,ROM_WORD=7,ROM_WORD_WAIT=8,ROM_ADVANCE=9,FAT_READ=10,FAT_NEXT=11,
@@ -97,6 +98,10 @@ module gba_native_runtime #(parameter BUILD_ID=32'h6b0a0005)(
   100,101,102,103:status=profile_cycles>>((a-100)*8);
   104,105,106,107:status=audio_samples>>((a-104)*8);
   108,109,110,111:status=audio_underruns>>((a-108)*8);
+  112,113,114,115:status=profile_map>>((a-112)*8);
+  116,117,118,119:status=profile_token>>((a-116)*8);
+  120,121,122,123:status=profile_transfer>>((a-120)*8);
+  124,125,126,127:status=profile_fill>>((a-124)*8);
  endcase end
  endfunction
  wire save_mem_ready,save_mem_done;wire [31:0]save_mem_rdata;

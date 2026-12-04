@@ -9,6 +9,8 @@ module tb_gba_native_runtime;
  integer checks=0,words=0,pos=0,delay=0,reads=0;reg [31:0]card_lba;
  reg bad=0;wire pause_req,maintenance,busy,failed,flushed;
  reg [31:0]file_size=1024;
+ reg [10:0] reply_addr=0; wire [7:0] reply_data;
+ localparam [127:0] STAGES=128'hfedcba98_76543210_89abcdef_01234567;
  function automatic [31:0]expected_crc(input integer length);
   reg [31:0]c;begin c=32'hffffffff;
    for(integer n=0;n<length;n=n+1)begin
@@ -27,10 +29,12 @@ module tb_gba_native_runtime;
   .host_done(memdone),.host_rdata(memq),.sd_read(sr),.sd_write(sw),.sd_lba(slba),.sd_ready(1'b1),
   .sd_blocks(sblocks),.sd_next(snext),.sd_block_done(sblock),
   .sd_busy(sb),.sd_done(sd),.sd_error(1'b0),.sd_valid(sv),.sd_data(sdata),.sd_waddr(9'd0),.sd_wdata(),
-  .cmd_req(1'b0),.cmd(8'd0),.arg0(32'd0),.arg1(32'd0),.payload_len(11'd0),.packet_addr(),.packet_data(8'd0),
-  .reply_done(),.reply_code(),.reply_len(),.reply_addr(11'd0),.reply_data(),.pc(28'd0),.frames(32'd0),
+  .cmd_req(1'b0),.cmd(8'h70),.arg0(32'd0),.arg1(32'd0),.payload_len(11'd0),.packet_addr(),.packet_data(8'd0),
+  .reply_done(),.reply_code(),.reply_len(),.reply_addr(reply_addr),.reply_data(reply_data),.pc(28'd0),.frames(32'd0),
   .pixels(32'd0),.transactions(32'd0),.hits(32'd0),.misses(32'd0),.fb_data(16'd0),.fb_valid(1'b0),
-  .fb_request(),.fb_addr(),.ee_addr(),.ee_wdata(),.ee_we(),.ee_rdata(8'd0),.dirty(1'b0),.dirty_clear());
+  .fb_request(),.fb_addr(),.ee_addr(),.ee_wdata(),.ee_we(),.ee_rdata(8'd0),.dirty(1'b0),.dirty_clear(),
+  .profile_map(STAGES[31:0]),.profile_token(STAGES[63:32]),
+  .profile_transfer(STAGES[95:64]),.profile_fill(STAGES[127:96]));
  always @(posedge clk)begin
   memdone<=0;
   if(hv&&!pending)begin
@@ -64,6 +68,11 @@ module tb_gba_native_runtime;
   for(integer n=0;n<256;n=n+1)if(memory[n]!=={rom[n*4+3],rom[n*4+2],rom[n*4+1],rom[n*4]})$fatal(1,"ROM word %d",n);
   if(dut.rom_crc!==expected_crc(1024))$fatal(1,"fragmented CRC differs");
   checks=checks+1;
+  for(integer byte_no=0;byte_no<16;byte_no=byte_no+1)begin
+   reply_addr=11'(112+byte_no);#1;
+   if(reply_data!==STAGES[byte_no*8+:8])$fatal(1,"status stage byte %0d",byte_no);
+   checks=checks+1;
+  end
   // Menu pauses without dropping run or changing the cartridge image.
   menu=0;repeat(10)@(negedge clk);menu=1;repeat(10)@(negedge clk);
   if(!run||!pause_req)$fatal(1,"menu reset the cartridge");checks=checks+1;

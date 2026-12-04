@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 
 // ROM-only cache used by gba_paged_storage.
-// Default: 4 MiB packed external RAM, 512-byte direct-mapped cache lines.
+// 4 MiB packed external RAM, 512-byte lines; optional set associativity.
 // req_addr is a 32-bit-aligned BYTE offset into a ROM of up to 32 MiB.
 // mem_req_addr is a 32-bit WORD index relative to the cache allocation.
 // sd_req_sector is a logical sector within the ROM FILE, never a card LBA;
@@ -28,7 +28,8 @@ module gba_rom_cache #(
     parameter int CACHE_LINES = 8192,
     parameter int MEM_ADDR_WIDTH = 21,
     parameter int TIMEOUT_CYCLES = 100_000_000,
-    parameter int BUFFER_REUSE = 1
+    parameter int BUFFER_REUSE = 1,
+    parameter int WAYS = 1
 ) (
     input wire clk, input wire rst,
     input wire req_valid, output wire req_ready,
@@ -50,13 +51,19 @@ module gba_rom_cache #(
     input wire sd_done, input wire sd_error
 );
     localparam int INDEX_BITS = $clog2(CACHE_LINES);
-    localparam int TAG_BITS = 16 - INDEX_BITS;
+    localparam int SET_BITS = $clog2(CACHE_LINES / WAYS);
+    localparam int WAY_BITS = WAYS == 1 ? 1 : $clog2(WAYS);
+    localparam int TAG_BITS = 16 - SET_BITS;
+    localparam int ENTRY_BITS = WAYS * (TAG_BITS + 1);
+    localparam int META_BITS = ENTRY_BITS + (WAYS == 1 ? 0 : WAY_BITS);
     localparam int TIMER_BITS = (TIMEOUT_CYCLES < 2) ? 1 : $clog2(TIMEOUT_CYCLES);
     initial begin
         if (CACHE_LINES < 2 || CACHE_LINES > 32768 || (1 << INDEX_BITS) != CACHE_LINES)
             $error("CACHE_LINES must be a power of two in [2, 32768]");
         if (MEM_ADDR_WIDTH < INDEX_BITS + 7 || TIMEOUT_CYCLES < 2)
             $error("Invalid address width or timeout");
+        if ((WAYS != 1 && WAYS != 2 && WAYS != 4) || CACHE_LINES / WAYS < 2)
+            $error("WAYS must be 1/2/4 with at least two sets");
     end
 
     typedef enum logic [3:0] {
@@ -65,10 +72,13 @@ module gba_rom_cache #(
         S_READ_REQ, S_READ_WAIT, S_RESPONSE, S_FAULT, S_BUFFER_RESPONSE
     } state_t;
     state_t state = S_CLEAR;
-    (* ram_style = "block" *) logic [TAG_BITS:0] tags [0:CACHE_LINES-1];
+    (* ram_style = "block" *) logic [META_BITS-1:0] tags [0:CACHE_LINES/WAYS-1];
     (* ram_style = "block" *) logic [31:0] sector_buffer [0:127];
-    logic [TAG_BITS:0] tag_q;
-    logic [INDEX_BITS-1:0] clear_index, cache_index;
+    logic [META_BITS-1:0] tag_q;
+    logic [SET_BITS-1:0] clear_index, set_index;
+    logic [INDEX_BITS-1:0] cache_index;
+    logic [WAY_BITS-1:0] chosen_way, line_way;
+    logic tag_hit, empty_found;
     logic [15:0] sector_q;
     logic [25:0] size_q;
     logic [6:0] request_word, fill_word;
@@ -84,19 +94,47 @@ module gba_rom_cache #(
     wire [7:0] safe_byte = ({1'b0, sector_q, 9'b0} + 26'(byte_count) < size_q)
                          ? sd_rd_data : 8'h00;
     wire tag_publish = state == S_FILL_WAIT && mem_rsp_valid && !mem_rsp_error && fill_word == 127;
-    wire tag_clear_line = state == S_CHECK &&
-                         !(tag_q[TAG_BITS] && tag_q[TAG_BITS-1:0] == sector_q[15:INDEX_BITS]);
+    // Round-robin replacement stored beside tags: no FF array or hit write.
+    // Empty ways take priority; replacement advances only after a good fill.
+    always_comb begin
+        chosen_way = WAYS == 1 ? '0 : WAY_BITS'(tag_q >> ENTRY_BITS);
+        tag_hit = 0; empty_found = 0;
+        for (integer w=0; w<WAYS; w=w+1) begin
+            if (!tag_q[w*(TAG_BITS+1)+TAG_BITS] && !empty_found) begin
+                chosen_way = WAY_BITS'(w); empty_found = 1;
+            end
+        end
+        for (integer w=0; w<WAYS; w=w+1) begin
+            if (tag_q[w*(TAG_BITS+1)+TAG_BITS] &&
+                tag_q[w*(TAG_BITS+1) +: TAG_BITS] == sector_q[15:SET_BITS]) begin
+                chosen_way = WAY_BITS'(w); tag_hit = 1;
+            end
+        end
+    end
+    wire tag_clear_line = state == S_CHECK && !tag_hit;
     wire tag_read_failed = state == S_READ_WAIT && mem_rsp_valid && mem_rsp_error;
     wire tag_we = state == S_CLEAR || tag_publish || tag_clear_line || tag_read_failed;
-    wire [INDEX_BITS-1:0] tag_waddr = state == S_CLEAR ? clear_index : cache_index;
-    wire [TAG_BITS:0] tag_wdata = tag_publish ? {1'b1, sector_q[15:INDEX_BITS]} : '0;
+    wire [SET_BITS-1:0] tag_waddr = state == S_CLEAR ? clear_index : set_index;
+    logic [META_BITS-1:0] tag_wdata;
+    always_comb begin
+        tag_wdata = tag_q;
+        for (integer w=0; w<WAYS; w=w+1) begin
+            if (WAY_BITS'(w) == (state == S_CHECK ? chosen_way : line_way))
+                tag_wdata[w*(TAG_BITS+1) +: TAG_BITS+1] =
+                    tag_publish ? {1'b1,sector_q[15:SET_BITS]} : '0;
+        end
+        if (WAYS > 1 && tag_publish)
+            tag_wdata = (tag_wdata & META_BITS'((64'd1 << ENTRY_BITS)-1)) |
+                        (META_BITS'(WAY_BITS'(line_way+1'b1)) << ENTRY_BITS);
+        if (state == S_CLEAR) tag_wdata = '0;
+    end
     // Keep one synchronous read port and one multiplexed write port; putting
     // the different write indices in FSM branches makes Vivado 2019.1 infer
     // distributed RAM instead of the intended small BRAM tag store.
     always_ff @(posedge clk) begin
         if (!rst && tag_we) tags[tag_waddr] <= tag_wdata;
         if (state == S_IDLE && req_valid && !invalidate)
-            tag_q <= tags[req_addr[9 +: INDEX_BITS]];
+            tag_q <= tags[req_addr[9 +: SET_BITS]];
         // Share the original synchronous read port and output register.
         // Do not add an asynchronous read or a second copy of this BRAM.
         if (state == S_FILL_FETCH || (state == S_CHECK && buffer_hit))
@@ -128,7 +166,7 @@ module gba_rom_cache #(
         end else begin
             case (state)
                 S_CLEAR: begin
-                    if (clear_index == INDEX_BITS'(CACHE_LINES - 1)) begin
+                    if (clear_index == SET_BITS'(CACHE_LINES / WAYS - 1)) begin
                         state <= S_IDLE; invalidate_done <= 1;
                     end else clear_index <= clear_index + 1'b1;
                 end
@@ -145,13 +183,15 @@ module gba_rom_cache #(
                         end else begin
                             sector_q <= req_addr[24:9]; size_q <= rom_size;
                             request_word <= req_addr[8:2];
-                            cache_index <= req_addr[9 +: INDEX_BITS];
+                            set_index <= req_addr[9 +: SET_BITS];
                             state <= S_CHECK;
                         end
                     end
                 end
                 S_CHECK: begin
-                    if (tag_q[TAG_BITS] && tag_q[TAG_BITS-1:0] == sector_q[15:INDEX_BITS]) begin
+                    cache_index <= INDEX_BITS'(chosen_way) << SET_BITS | INDEX_BITS'(set_index);
+                    line_way <= chosen_way;
+                    if (tag_hit) begin
                         hit_count <= hit_count + 1'b1;
                         state <= buffer_hit ? S_BUFFER_RESPONSE : S_READ_REQ;
                     end else begin

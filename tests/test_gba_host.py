@@ -25,6 +25,12 @@ class GbaHostTests(unittest.TestCase):
         info=gba.info(Board())
         self.assertEqual([info[n] for n in ('profile_stalls','profile_cycles','audio_samples','audio_underruns')],
                          [123,1000,2048,7])
+        self.assertFalse(info['miss_profile_supported'])
+        struct.pack_into('<I',raw,30,0x6b0af008)
+        struct.pack_into('<4I',raw,112,11,22,33,44)
+        info=gba.info(Board())
+        self.assertTrue(info['miss_profile_supported'])
+        self.assertEqual([info[n] for n in ('profile_map','profile_token','profile_transfer','profile_fill')],[11,22,33,44])
     def test_zip_disguised_as_gba(self):
         with self.assertRaisesRegex(ValueError,'ZIP'):gba.validate_rom(b'PK\x03\x04'+bytes(256))
     def test_checksum(self):
