@@ -1,30 +1,45 @@
 #include <string.h>
 #include <uni.h>
 #include <btstack_run_loop.h>
-#include <driver/uart.h>
+#include <gap.h>
+#include "k9_gateway.h"
+#include <esp_timer.h>
 #include <esp_err.h>
 #include "sdkconfig.h"
 #include "k9_pad.h"
 
-// HID callbacks, timer and UART writes share the BTstack thread (no task races).
-// UART1 carries binary frames only; logging/console uses native USB.
+// HID callbacks keep seat allocation in the BTstack thread. Gateway owns SPI.
 static struct {
     uni_hid_device_t* device;
     uint16_t buttons;
     int8_t x,y;
 } seats[2];
 static btstack_timer_source_t heartbeat;
-static uint8_t sequence;
+static bool menu_previous;
+static int64_t menu_combo_since;
+static bool menu_combo_fired;
 static int seat_for(uni_hid_device_t* d) {
     for(int i=0;i<2;i++) if(seats[i].device==d) return i;
     return -1;
 }
 static void send_state(void) {
-    uint8_t frame[10];
-    uint8_t active=(seats[0].device?1:0)|(seats[1].device?2:0);
-    k9_frame(frame,sequence++,active,seats[0].buttons,seats[1].buttons);
-    // Buffered interrupt-driven UART, only this thread writes (no interleaving).
-    uart_write_bytes(UART_NUM_1,frame,sizeof(frame));
+    k9_gateway_ble_mask((seats[0].device?1:0)|(seats[1].device?2:0));
+    uint16_t p1=seats[0].device?seats[0].buttons:0;
+    uint16_t p2=seats[1].device?seats[1].buttons:0;
+    bool menu=((p1|p2)&K9_MENU)!=0;
+    int64_t now=esp_timer_get_time();
+    bool combo=((p1&12)==12)||((p2&12)==12);
+    if(combo) {
+        if(!menu_combo_since)menu_combo_since=now;
+        if(!menu_combo_fired && now-menu_combo_since>=500000) {k9_gateway_menu();menu_combo_fired=true;}
+    } else {menu_combo_since=0;menu_combo_fired=false;}
+    // The ESP owns the menu chord. Do not also trigger the FPGA's legacy
+    // SELECT+START timer and race the explicit MENU command.
+    if((p1&12)==12)p1&=(uint16_t)~12;
+    if((p2&12)==12)p2&=(uint16_t)~12;
+    if(menu && !menu_previous)k9_gateway_menu();
+    menu_previous=menu;
+    k9_gateway_pad(0,p1,p2);
 }
 static void tick(btstack_timer_source_t* timer) {
     send_state();
@@ -33,13 +48,7 @@ static void tick(btstack_timer_source_t* timer) {
 }
 static void init(int argc,const char** argv) {
     ARG_UNUSED(argc); ARG_UNUSED(argv);
-    const uart_config_t config={.baud_rate=115200,.data_bits=UART_DATA_8_BITS,
-        .parity=UART_PARITY_DISABLE,.stop_bits=UART_STOP_BITS_1,
-        .flow_ctrl=UART_HW_FLOWCTRL_DISABLE,.source_clk=UART_SCLK_DEFAULT};
-    ESP_ERROR_CHECK(uart_param_config(UART_NUM_1,&config));
-    ESP_ERROR_CHECK(uart_set_pin(UART_NUM_1,CONFIG_K9_PAD_TX_GPIO,UART_PIN_NO_CHANGE,
-                                UART_PIN_NO_CHANGE,UART_PIN_NO_CHANGE));
-    ESP_ERROR_CHECK(uart_driver_install(UART_NUM_1,256,256,0,NULL,0));
+
 }
 static void initialized(void) {
     // uni_hid_device_setup() runs after init() and resets this override.
@@ -48,6 +57,9 @@ static void initialized(void) {
     uni_bt_del_keys_unsafe();
 #endif
     // Keep bonding keys on ordinary reboot, unlike the upstream demo.
+    // Upstream defaults to continuous scanning (30 ms / 30 ms). Leave RF
+    // windows for SoftAP association and WPA key exchange on single-radio C3.
+    gap_set_scan_parameters(0,160,24); // passive, 100 ms interval, 15 ms window
     uni_bt_start_scanning_and_autoconnect_unsafe();
     uni_bt_allow_incoming_connections(true);
     btstack_run_loop_set_timer_handler(&heartbeat,tick);
@@ -86,7 +98,7 @@ static void controller_data(uni_hid_device_t* d,uni_controller_t* ctl) {
     if(buttons!=seats[i].buttons) { seats[i].buttons=buttons; send_state(); }
 }
 struct uni_platform* k9_get_platform(void) {
-    static struct uni_platform platform={.name="K9 UART gamepad",
+    static struct uni_platform platform={.name="K9 SPI gateway",
         .init=init,.on_init_complete=initialized,.on_device_ready=ready,
         .on_device_connected=connected,.on_oob_event=oob_event,
         .on_device_disconnected=disconnected,.on_controller_data=controller_data};

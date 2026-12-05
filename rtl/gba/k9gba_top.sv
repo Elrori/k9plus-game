@@ -1,16 +1,13 @@
 module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1, GBA_CACHE_WAYS = 4, GBA_ORIGINAL_PACE = 1)(
  input wire clk_25m,input wire [3:0]key_n,output wire [1:0]led,
- input wire pad_uart_rx,
+ input wire spi_sck,spi_mosi,spi_cs_n,output wire spi_miso,spi_ready,
  output wire tmds_clk_p,tmds_clk_n,output wire [2:0]tmds_d_p,tmds_d_n,
  output wire sdram_clk,output wire [10:0]sdram_addr,output wire [1:0]sdram_ba,
  output wire sdram_ras_n,sdram_cas_n,sdram_we_n,inout wire [31:0]sdram_dq,
  output wire sd_cs_n,sd_sck,sd_mosi,input wire sd_miso,
- output wire eth_tx_clk,output wire [3:0]eth_tx_data,output wire eth_tx_ctl,eth_rst_n,
- input wire eth_rx_clk,input wire [3:0]eth_rx_data,input wire eth_rx_ctl,
- output wire eth_mdc,inout wire eth_mdio,
  output wire flash_cs_n,flash_mosi,input wire flash_miso,output wire flash_wp_n,flash_hold_n
 );
- wire fclk,clk,clk16,sdpin,locked,pclk,pclk5,hl,refclk,rl,ps_en,ps_incdec,ps_done;
+ wire fclk,clk,clk16,sdpin,locked,pclk,pclk5,hl,ps_en,ps_incdec,ps_done;
  wire phase_go,phase_done;
  // Fast profile: 825/48 = 17.1875 MHz; preserve the original 1:3:4
  // mclk:fclk:system relationship (arbitrary ratios create short CDC paths).
@@ -20,7 +17,7 @@ module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1, GBA_CACHE_WAYS = 4, GBA
    .CORE_O0(16.0),.CORE_O1(12),.CORE_O3(48)) clocks(
    .clk_25m(clk_25m),.clk_nes(fclk),.clk_sdram(clk),.clk_sdpin(sdpin),.clk_aux(clk16),
    .nes_locked(locked),.ps_en(phase_go),.ps_incdec(ps_incdec),.ps_done(phase_done),
-   .clk_pixel(pclk),.clk_pixel5(pclk5),.hdmi_locked(hl),.clk_200m(refclk),.ref_locked(rl));
+   .clk_pixel(pclk),.clk_pixel5(pclk5),.hdmi_locked(hl));
  logic [15:0] rp='1;always @(posedge clk)rp<=locked?{rp[14:0],1'b0}:'1;
  wire rst=rp[15];
  // MMCM PSCLK is fclk. Transfer both command and completion as toggles.
@@ -40,17 +37,12 @@ module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1, GBA_CACHE_WAYS = 4, GBA
  assign phase_go=phase_pulse;assign ps_done=phase_ack;
  ODDR #(.DDR_CLK_EDGE("SAME_EDGE")) sdclk(.C(sdpin),.CE(1'b1),.D1(1'b1),.D2(1'b0),
    .Q(sdram_clk),.R(1'b0),.S(1'b0));
- assign eth_mdc=0;assign eth_mdio=1'bz;
- // Preserve the K9 PHY strap/clock configuration exactly as NES/GB do.
- // Pulsing this pin after FPGA configuration drops the physical link.
- assign eth_rst_n=1'b1;
- wire [9:0]rx_data;wire rx_empty,rx_pop,tx_room,tx_wr,commit;
+ wire [9:0]rx_data;wire rx_empty,rx_pop,tx_room,tx_wr,commit,command_busy,link_activity;
  wire [7:0]tx_data;
- k9_eth ethernet(.clk_200m(refclk),.ref_locked(rl),.eth_rx_clk(eth_rx_clk),
-   .eth_rx_data(eth_rx_data),.eth_rx_ctl(eth_rx_ctl),.eth_tx_clk(eth_tx_clk),
-   .eth_tx_data(eth_tx_data),.eth_tx_ctl(eth_tx_ctl),.sys_clk(clk),.sys_rst(rst),
+ k9_spi_link link(.link_clk(clk),.sys_clk(clk),.sys_rst(rst),
+   .spi_sck,.spi_mosi,.spi_cs_n,.spi_miso,.spi_ready,
    .rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),.tx_din(tx_data),
-   .tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.eth_activity(),.eth_clk_beat());
+   .tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.command_busy,.link_activity);
  wire run;wire [11:0]joy;wire [2:0]backup_type;
  wire menu_on,maintenance,runtime_busy,runtime_failed,runtime_pause;
  wire paged;wire [25:0]rom_size;wire [31:0]data_first,data_end;
@@ -96,8 +88,8 @@ module k9gba_top #(parameter integer GBA_FAST_CLOCK = 1, GBA_CACHE_WAYS = 4, GBA
  // v9: original-rate pacing; f009 retains an explicit unpaced comparison.
  localparam [31:0] PERF_BUILD_ID=GBA_FAST_CLOCK ? (GBA_ORIGINAL_PACE ? 32'h6b0ac009 : 32'h6b0af009) : 32'h6b0a0009;
  k9_system #(.CLK_HZ(SYSTEM_HZ),.BUILD_ID(PERF_BUILD_ID),.CORE_TYPE(4),.MAX_ROM_BYTES(33554432)) system(
-   .clk(clk),.rst(rst),.key_n(key_n),.pad_uart_rx(pad_uart_rx),.rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),
-   .tx_din(tx_data),.tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.eth_activity(1'b0),
+   .clk(clk),.rst(rst),.key_n(key_n),.rx_dout(rx_data),.rx_empty(rx_empty),.rx_rd_en(rx_pop),
+   .tx_din(tx_data),.tx_wr_en(tx_wr),.tx_room(tx_room),.tx_commit(commit),.link_activity,.command_busy,
    .sd_init_req(shell_sd_init),.sd_rd_req(shell_sd_rd),.sd_wr_req(shell_sd_wr),.sd_lba(shell_lba),
    .sd_ready(sd_ready),.sd_busy(sd_busy),.sd_done(sd_done),.sd_err(sd_error),.sd_err_code(8'd1),.sd_sdhc(sdhc),
    .sd_rd_data(sd_data),.sd_rd_valid(sd_valid),.sd_wr_addr(sd_waddr),.sd_wr_data(shell_wdata),

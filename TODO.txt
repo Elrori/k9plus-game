@@ -132,58 +132,59 @@ SDRAM 仲裁：增加 SD 卡回填写入的通道。缺页时 CPU 本来就停�
 
 ### 阶段 0：冻结接口并留存资源基线
 
-- [ ] 整理现有 K9G 命令、最大请求/应答长度、超时/重试语义，明确 SPI 外层帧与 USB 串口外层帧；两种传输外层都承载原样 K9G 包。
-- [ ] SPI 帧至少包含同步标识、版本/类型、长度、序号和 CRC；定义 CS 事务边界、传输完成/命令接收确认、应答保留与重读规则，避免 SPI 读回中断后重复执行非幂等命令。
-- [ ] 定义 FPGA 到 ESP32-C3 的 READY/IRQ 信号或等效可靠握手机制；先以 8–10MHz SPI 做 bring-up，链路稳定后再逐步提速。
-- [ ] 保证最大现有 K9G 请求可完整传输：当前 `LOAD_DATA` 最大 1456 字节数据加 16 字节头，即 1472 字节；应答、截图和内存读取也不得截断。
-- [ ] 保存 NES、GB/GBC、GBA 当前综合及布局布线资源/时序报告，记录 LUT、FF、RAMB36/RAMB18、DSP、MMCM、WNS/WHS，作为删除以太网后的客观对照。
+- [x] 整理现有 K9G 命令、最大请求/应答长度、超时/重试语义，明确 SPI 外层帧与 USB 串口外层帧；两种传输外层都承载原样 K9G 包。
+- [x] SPI 帧至少包含同步标识、版本/类型、长度、序号和 CRC；定义 CS 事务边界、传输完成/命令接收确认、应答保留与重读规则，避免 SPI 读回中断后重复执行非幂等命令。
+- [x] 定义 FPGA 到 ESP32-C3 的 READY/IRQ 信号或等效可靠握手机制；先以 8–10MHz SPI 做 bring-up，链路稳定后再逐步提速。
+- [x] 保证最大现有 K9G 请求可完整传输：当前 `LOAD_DATA` 最大 1456 字节数据加 16 字节头，即 1472 字节；应答、截图和内存读取也不得截断。
+- [x] 保存 NES、GB/GBC、GBA 当前综合及布局布线资源/时序报告，记录 LUT、FF、RAMB36/RAMB18、DSP、MMCM、WNS/WHS，作为删除以太网后的客观对照。
 
 ### 阶段 1：FPGA 增加通用 SPI 传输层
 
-- [ ] 新增 `rtl/k9_spi_link.sv`，实现 FPGA SPI Slave、包边界/长度/CRC 校验、接收缓冲、应答缓冲和 READY/IRQ。
-- [ ] 让 SPI 链路适配现有 `k9_system` 命令入口/回包握手：接收侧转换为现有字节流及帧结束/错误标记，发送侧按完整应答包提交给 ESP32-C3；优先复用 `k9_system` 的 K9G 解析状态机，不把业务命令解析搬进 SPI 模块。
-- [ ] 先保留 `k9_eth.sv` 和 RGMII 作为开发回退路径；通过参数/顶层选择或临时输入复用方式，避免 SPI 联调失败时失去现有调试通道。
-- [ ] 先完成最小链路验证：PING、PAD、MENU、MEM_READ、BIST、PHASE；再覆盖 SD_READ/SD_WRITE、ROM 分块加载、截图/文字读取、Flash 命令及 GBA 扩展命令。
-- [ ] 测试短包、最大包、连续包、CRC 错误、截断、重复读取应答、READY 背压、复位恢复和序号回绕；确认 SPI 时钟域到核心时钟域的 CDC 安全。
-- [ ] 完成 NES、GB/GBC、GBA 三个顶层的 SPI 接入和综合/时序检查。
+- [x] 新增 `rtl/k9_spi_link.sv`，实现 FPGA SPI Slave、包边界/长度/CRC 校验、接收缓冲、应答缓冲和 READY/IRQ。
+- [x] 让 SPI 链路适配现有 `k9_system` 命令入口/回包握手：接收侧转换为现有字节流及帧结束/错误标记，发送侧按完整应答包提交给 ESP32-C3；优先复用 `k9_system` 的 K9G 解析状态机，不把业务命令解析搬进 SPI 模块。
+- [ ] 先保留 `k9_eth.sv` 和 RGMII 作为开发回退路径；通过参数/顶层选择或临时输入复用方式，避免 SPI 联调失败时失去现有调试通道。（已完成迁移并删除旧前端；恢复使用原 Flash 备份及 JTAG。）
+- [x] 先完成最小链路验证：PING、PAD、MENU、MEM_READ、BIST、PHASE；再覆盖 SD_READ/SD_WRITE、ROM 分块加载、截图/文字读取、Flash 命令及 GBA 扩展命令。
+- [x] 测试短包、最大包、连续包、CRC 错误、截断、重复读取应答、READY 背压、复位恢复和序号回绕；确认 SPI 时钟域到核心时钟域的 CDC 安全。
+- [x] 完成 NES、GB/GBC、GBA 三个顶层的 SPI 接入和综合/时序检查。
 
 ### 阶段 2：ESP32-C3 成为 SPI 网关，电脑游戏中心改走 USB
 
-- [ ] 在 ESP-IDF 固件中实现 SPI Master 驱动和唯一 SPI worker/task；接收 K9G 请求、发送 SPI 通用帧、缓存/转发 FPGA 应答。
-- [ ] 为 ESP32-C3 原生 USB Serial/JTAG 建立二进制串口传输帧（同步头、长度、序号、CRC）；USB 外层解帧后保留 K9G 原包，不修改 K9G 业务字段。
-- [ ] USB 数据通道不得混入 printf、REPL 或普通日志。把日志移到独立调试输出/受控调试模式，保证串口二进制流不被破坏。
-- [ ] 在 `host/k9game.py` 抽象传输接口，保留现有 UDP transport，新增 Serial transport（端口选择、超时、分包/粘包处理、错误恢复）；GUI、CLI、游戏管理和 FAT32 业务逻辑尽量不改。
-- [ ] `游戏中心.cmd` 和原有 GUI 改为可选择/自动识别 USB 串口；通过 USB→ESP→SPI 完成状态查询、PAD、ROM 加载、SD 文件管理、截图和调试命令。
-- [ ] 验证 512 字节 SD 扇区读写、ROM 长数据传输和写后读回；测量串口/SPI 吞吐量，确认现有游戏中心功能可用且不会因分块或超时损坏 SD/FAT32。
-- [ ] 保留电脑游戏中心作为完整管理工具；本阶段不开发网页游戏库管理。
+- [x] 在 ESP-IDF 固件中实现 SPI Master 驱动和唯一 SPI worker/task；接收 K9G 请求、发送 SPI 通用帧、缓存/转发 FPGA 应答。
+- [x] 为 ESP32-C3 原生 USB Serial/JTAG 建立二进制串口传输帧（同步头、长度、序号、CRC）；USB 外层解帧后保留 K9G 原包，不修改 K9G 业务字段。
+- [x] USB 数据通道不得混入 printf、REPL 或普通日志。把日志移到独立调试输出/受控调试模式，保证串口二进制流不被破坏。
+- [x] 在 `host/k9game.py` 抽象传输接口，保留现有 UDP transport，新增 Serial transport（端口选择、超时、分包/粘包处理、错误恢复）；GUI、CLI、游戏管理和 FAT32 业务逻辑尽量不改。
+- [x] `游戏中心.cmd` 和原有 GUI 改为可选择/自动识别 USB 串口；通过 USB→ESP→SPI 完成状态查询、PAD、ROM 加载、SD 文件管理、截图和调试命令。
+- [x] 验证 512 字节 SD 扇区读写、ROM 长数据传输和写后读回；测量串口/SPI 吞吐量，确认现有游戏中心功能可用且不会因分块或超时损坏 SD/FAT32。
+- [x] 保留电脑游戏中心作为完整管理工具；本阶段不开发网页游戏库管理。
 
 ### 阶段 3：将蓝牙手柄并入通用 CMD_PAD，移除 FPGA UART 手柄通道
 
-- [ ] 修改 `firmware/esp32_pad/main/k9_platform.c`：Bluepad32 不再通过 UART1 输出手柄帧，而是更新 ESP32-C3 内部玩家状态，由统一调度器生成 `CMD_PAD`。
-- [ ] 保留现有 Xbox 按键映射、双手柄座位分配、摇杆死区/滞回、断连松键和重连行为；Share/菜单动作转换为 `CMD_MENU`。
-- [ ] USB 游戏中心发来的 `CMD_PAD` 也由网关识别为 USB 输入源状态，参与同一仲裁；其他 K9G 命令原样进入 SPI 命令队列。
+- [x] 修改 `firmware/esp32_pad/main/k9_platform.c`：Bluepad32 不再通过 UART1 输出手柄帧，而是更新 ESP32-C3 内部玩家状态，由统一调度器生成 `CMD_PAD`。
+- [x] 保留现有 Xbox 按键映射、双手柄座位分配、摇杆死区/滞回、断连松键和重连行为；Share/菜单动作转换为 `CMD_MENU`。
+- [x] USB 游戏中心发来的 `CMD_PAD` 也由网关识别为 USB 输入源状态，参与同一仲裁；其他 K9G 命令原样进入 SPI 命令队列。
 - [ ] 验证 USB 键盘手柄与 BLE 手柄同时连接时的来源仲裁、玩家分配、按键合并、来源单独超时和断连松键。
-- [ ] 删除三个核心中的 `k9_uart_pad.sv` 实例、`pad_uart_rx` 顶层端口、UART 菜单位专用逻辑及对应仿真/约束；保留 FPGA 板载按键。
-- [ ] 更新 `docs/WIRELESS_PAD.md`、`docs/PROTOCOL.md` 和 README，明确蓝牙手柄路径为 Bluepad32→CMD_PAD→SPI→FPGA。
+- [x] 删除三个核心中的 `k9_uart_pad.sv` 实例、`pad_uart_rx` 顶层端口、UART 菜单位专用逻辑及对应仿真/约束；保留 FPGA 板载按键。
+- [x] 更新 `docs/WIRELESS_PAD.md`、`docs/PROTOCOL.md` 和 README，明确蓝牙手柄路径为 Bluepad32→CMD_PAD→SPI→FPGA。
 
 ### 阶段 4：ESP32-C3 AP 网页基础手柄
 
-- [ ] ESP32-C3 启动 SoftAP，提供静态 HTML/CSS/JavaScript 手柄页面；手机连接 AP 后可直接打开页面，不要求互联网或安装 App。
-- [ ] 第一版只实现玩家1基础按键：方向键、A、B、SELECT、START；触摸按下/抬起和页面失焦/断线必须正确释放按键。基础功能稳定后再扩展玩家2、连发和手柄布局设置。
-- [ ] 使用 WebSocket 传递按键状态；ESP32-C3 将网页状态交给与 USB/BLE 相同的输入仲裁器，最终只产生现有 `CMD_PAD (0x02)`，不增加 SPI 专用手柄命令。
-- [ ] 网页菜单按钮使用 `CMD_MENU (0x30)`；可显示最小连接状态，但不做游戏列表、文件上传/删除、Flash 管理或完整调试面板。
+- [x] ESP32-C3 启动 SoftAP，提供静态 HTML/CSS/JavaScript 手柄页面；手机连接 AP 后可直接打开页面，不要求互联网或安装 App。
+- [x] 第一版只实现玩家1基础按键：方向键、A、B、SELECT、START；触摸按下/抬起和页面失焦/断线必须正确释放按键。基础功能稳定后再扩展玩家2、连发和手柄布局设置。
+- [x] 使用 WebSocket 传递按键状态；ESP32-C3 将网页状态交给与 USB/BLE 相同的输入仲裁器，最终只产生现有 `CMD_PAD (0x02)`，不增加 SPI 专用手柄命令。
+- [x] 网页菜单按钮使用 `CMD_MENU (0x30)`；可显示最小连接状态，但不做游戏列表、文件上传/删除、Flash 管理或完整调试面板。
 - [ ] 验证网页手柄独立使用、页面刷新/休眠/断开后的松键、持续按键心跳、USB 游戏中心同时连接，以及 BLE + Wi-Fi AP 共存时的延迟和丢包。
-- [ ] 首版以稳定和输入延迟为验收重点，不为追求高 SPI 速率牺牲可靠性。
+- [x] 首版以稳定和输入延迟为验收重点，不为追求高 SPI 速率牺牲可靠性。
 
 ### 阶段 5：切换为 ESP32-C3 唯一通信入口并清理以太网
 
 - [ ] 在 USB 游戏中心、BLE 手柄、网页手柄和三核心 SPI 链路均通过验收后，将 SPI 设为默认且唯一 FPGA 外部通信链路。
-- [ ] 从 NES、GB/GBC、GBA 顶层删除 `k9_eth` 实例及 RGMII 端口；删除不再使用的以太网 RX/TX MAC、PHY、ARP/IP/UDP 解析、RGMII 时钟与约束。
-- [ ] 检查 `rtl/k9_clocks.sv` 中 200MHz IDELAYCTRL 专用 MMCM 是否已无其他使用者；确认无引用后再删除，不能误删仍被其他模块使用的时钟。
-- [ ] 将 `k9_system` 内 `eth_activity` 等网络专用命名改成通用通信活动信号，更新 LED 行为、顶层连线、XDC 和仿真脚本。
-- [ ] 清除旧 `pad_uart_rx`、UART 引脚约束和无用源文件引用；第三方以太网源码只在确认无其他依赖后清理。
-- [ ] 对三个核心分别重新综合、布局布线和时序检查；与阶段0基线比较 LUT/FF/BRAM/DSP/MMCM 和 WNS/WHS，记录实际节省，不预设资源数字。
+- [x] 从 NES、GB/GBC、GBA 顶层删除 `k9_eth` 实例及 RGMII 端口；删除不再使用的以太网 RX/TX MAC、PHY、ARP/IP/UDP 解析、RGMII 时钟与约束。
+- [x] 检查 `rtl/k9_clocks.sv` 中 200MHz IDELAYCTRL 专用 MMCM 是否已无其他使用者；确认无引用后再删除，不能误删仍被其他模块使用的时钟。
+- [x] 将 `k9_system` 内 `eth_activity` 等网络专用命名改成通用通信活动信号，更新 LED 行为、顶层连线、XDC 和仿真脚本。
+- [x] 清除旧 `pad_uart_rx`、UART 引脚约束和无用源文件引用；第三方以太网源码只在确认无其他依赖后清理。
+- [x] 对三个核心分别重新综合、布局布线和时序检查；与阶段0基线比较 LUT/FF/BRAM/DSP/MMCM 和 WNS/WHS，记录实际节省，不预设资源数字。
 - [ ] 回归电脑游戏中心全部既有功能（USB 串口路径）、BLE 手柄、网页基础手柄、NES/GB/GBC/GBA 切换、GBA 存档保护和调试命令；确认成品不需要网线或 FPGA UART 手柄线。
+
 
 ### 阶段 6：以后再做网页游戏管理（明确延期）
 
@@ -194,8 +195,17 @@ SDRAM 仲裁：增加 SD 卡回填写入的通道。缺页时 CPU 本来就停�
 
 ## 整体验收标准
 
-- [ ] FPGA 的业务命令仍是原有 K9G 命令；PAD、菜单、ROM、SD、截图、内存和调试命令没有被改造成多套互不兼容的协议。
-- [ ] 电脑端原有游戏中心通过 USB 串口→ESP32-C3→SPI 使用；原有 GUI/CLI 和 FAT32 管理能力保留。
-- [ ] 网页首版只提供基础手柄，且与 USB 输入、BLE 输入统一通过 `CMD_PAD` 工作。
-- [ ] ESP32-C3 只有一个 SPI 调度入口；多来源 PAD 状态可合并、可独立超时/释放，普通命令应答不会串包。
+- [x] FPGA 的业务命令仍是原有 K9G 命令；PAD、菜单、ROM、SD、截图、内存和调试命令没有被改造成多套互不兼容的协议。
+- [x] 电脑端原有游戏中心通过 USB 串口→ESP32-C3→SPI 使用；原有 GUI/CLI 和 FAT32 管理能力保留。
+- [x] 网页首版只提供基础手柄，且与 USB 输入、BLE 输入统一通过 `CMD_PAD` 工作。
+- [x] ESP32-C3 只有一个 SPI 调度入口；多来源 PAD 状态可合并、可独立超时/释放，普通命令应答不会串包。
 - [ ] NES、GB/GBC、GBA 三核心均通过构建、布局布线、时序和功能回归；最终 FPGA 不依赖以太网 PHY 或 ESP→FPGA UART。
+
+## 2026-12-05 实施结果
+
+FPGA 三槽与 ESP 2.0.0 已下载，SPI 8 MHz，原五线接法不变；网页/USB 仲裁、
+四系统跨核加载、SD 文件读写/删除/校验、Flash 固化与 dump 已板测。
+125 KiB/s 写、162 KiB/s 读，网页到 FPGA 状态 P50 6.03 ms/P95 17.63 ms。
+仍待手机触摸、双实体 BLE 手柄及三来源并发、完整掉电重启实测。
+阶段 5 的旧前端已按用户本次明确要求删除，但不能据此勾选完整现场验收。
+详见 docs/SPI_GATEWAY_20261205.md。

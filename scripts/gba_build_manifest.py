@@ -12,10 +12,9 @@ def inputs():
     paths=list((OUT/'frozen').glob('*'))
     paths=[p for p in paths if p.suffix in ('.v','.sv','.hex','.json','.tcl')]
     paths+=list((ROOT/'rtl/gba').glob('*.sv'))
-    paths += [ROOT/'rtl'/n for n in ('k9_clocks.sv','k9_rgmii_rx_phy.sv','rgmii_tx.sv','k9_axis_register.sv','k9_eth.sv','sd_spi.sv','spi_flash.sv','k9_uart_pad.sv','k9_system.sv','menu_text.mem','font8x8.mem')]
+    paths += [ROOT/'rtl'/n for n in ('k9_clocks.sv','k9_spi_link.sv','sd_spi.sv','spi_flash.sv','k9_system.sv','menu_text.mem','font8x8.mem')]
     paths += [ROOT/'constraints/k9nes.xdc',ROOT/'scripts/build_gba.tcl',ROOT/'scripts/implement_gba.tcl']
     paths += list((ROOT/'third_party/nestang/src/hdmi2').glob('*.sv'))
-    paths += [ROOT/'third_party/verilog-ethernet'/n for n in ('lfsr.v','axis_gmii_rx.v','axis_gmii_tx.v')]
     return sorted(set(paths))
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--check',action='store_true');a=p.parse_args()

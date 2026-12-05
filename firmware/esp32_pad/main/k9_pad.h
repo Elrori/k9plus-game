@@ -36,21 +36,4 @@ static inline uint16_t k9_map(const uni_gamepad_t* gp, int8_t* x, int8_t* y) {
     if (horizontal == DPAD_RIGHT || (!horizontal && *x>0)) p|=K9_RIGHT;
     return p;
 }
-static inline uint8_t k9_crc8(const uint8_t* data, unsigned size) {
-    uint8_t crc=0;
-    for (unsigned j=0;j<size;j++) {
-        crc^=data[j];
-        for(unsigned i=0;i<8;i++) crc=(crc&128)?(uint8_t)((crc<<1)^7):(uint8_t)(crc<<1);
-    }
-    return crc;
-}
-static inline void k9_frame(uint8_t out[10], uint8_t seq, uint8_t connected,
-                            uint16_t p1, uint16_t p2) {
-    p1=connected&1 ? p1&0x1fff : 0;
-    p2=connected&2 ? p2&0x1fff : 0;
-    out[0]=0xa5; out[1]=0x5a; out[2]=1; out[3]=seq;
-    out[4]=connected&3; out[5]=(uint8_t)p1; out[6]=(uint8_t)(p1>>8);
-    out[7]=(uint8_t)p2; out[8]=(uint8_t)(p2>>8);
-    out[9]=k9_crc8(out+2,7);
-}
 #endif

@@ -18,6 +18,6 @@ eval [string range $source 0 [expr {$boundary-1}]]
 set top [dict get [dict create nes k9nes_top gb k9gb_top gba k9gba_top] $kind]
 set defines [expr {$kind eq "gba" ? [list K9_GBA_PORTABLE CONFIG_H K9_MENU_MEM=\"[file join $root rtl menu_text.mem]\" K9_FONT_MEM=\"[file join $root rtl font8x8.mem]\"] : $defines}]
 synth_design -rtl -top $top -part xc7a50t-fgg484-1 -verilog_define $defines
-if {[llength [get_ports -quiet pad_uart_rx]]!=1} {error {UART top input missing}}
+if {[llength [get_ports -quiet {spi_sck spi_mosi spi_miso spi_cs_n spi_ready}]]!=5} {error {SPI top ports missing}}
 puts "K9_PAD_TOP_ELAB_PASS $kind"
 exit

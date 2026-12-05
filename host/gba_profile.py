@@ -124,7 +124,8 @@ def collect(board, seconds, interval, clock=time.monotonic, sleep=time.sleep):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bind', help='Local Ethernet IPv4 address')
-    parser.add_argument('--ip', default=k9game.DEFAULT_FPGA_IP)
+    parser.add_argument('--ip', help='Legacy UDP target; otherwise auto-detect ESP USB')
+    parser.add_argument('--port', help='ESP USB port, e.g. COM7')
     parser.add_argument('--seconds', type=float, default=20)
     parser.add_argument('--interval', type=float, default=1)
     parser.add_argument('--clock-profile', choices=CLOCK_PROFILES, default='legacy',
@@ -146,7 +147,7 @@ def main():
     if args.input:
         samples = json.loads(args.input.read_text(encoding='utf-8'))['samples']
     else:
-        board = k9game.K9Game(bind=args.bind, ip=args.ip)
+        board = k9game.K9Game(bind=args.bind, ip=args.ip, port=args.port)
         try:
             samples = collect(board, args.seconds, args.interval)
         finally:

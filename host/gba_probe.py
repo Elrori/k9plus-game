@@ -152,11 +152,12 @@ def probe(board: k.K9Game, samples: int, filename: str | None = None) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bind")
-    parser.add_argument("--ip", default=k.DEFAULT_FPGA_IP)
+    parser.add_argument("--ip", help="Legacy UDP target; otherwise auto-detect ESP USB")
+    parser.add_argument("--port", help="ESP USB port, e.g. COM7")
     parser.add_argument("--samples", type=int, default=48)
     parser.add_argument("--file", help="existing /rom filename, never uploaded")
     args = parser.parse_args()
-    board = k.K9Game(bind=args.bind, ip=args.ip)
+    board = k.K9Game(bind=args.bind, ip=args.ip, port=args.port)
     try:
         print(json.dumps(probe(board, args.samples, args.file), ensure_ascii=False, indent=2))
     finally:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host tool for the K9+ FPGA NES console (UDP port 50100).
+"""Host tool for K9+ via ESP USB/SPI, with legacy UDP port 50100 support.
 
 Examples
   python host/k9game.py status
@@ -24,6 +24,7 @@ import struct
 import sys
 import time
 import zlib
+from k9serial import SerialTransport, detect_port
 from dataclasses import dataclass
 
 PORT = 50100
@@ -165,15 +166,32 @@ def guess_bind_address() -> str:
 
 
 class K9Game:
-    def __init__(self, bind: str | None = None, ip: str | None = None, timeout: float = 0.3):
+    def __init__(self, bind: str | None = None, ip: str | None = None, timeout: float = 0.3,
+                 port: str | None = None):
+        self.timeout = timeout
+        self.seq = int.from_bytes(os.urandom(2), 'little')
+        ip = ip or os.environ.get("K9GAME_IP")
+        port = port or os.environ.get("K9GAME_PORT")
+        if ip and (ip.upper().startswith('COM') or ip.startswith('serial:')):
+            port, ip = ip.removeprefix('serial:'), None
+        if not port and (not ip or ip == 'auto'):
+            port = detect_port()
+        if port:
+            if port == 'auto':
+                port = detect_port()
+            if not port:
+                raise K9Error('No ESP32 USB Serial/JTAG device found')
+            self.bind, self.target = port, (port, 0)
+            self.sock = SerialTransport(port)
+            return
+        if ip == 'auto':
+            ip = None
         self.bind = bind or os.environ.get("K9GAME_BIND") or guess_bind_address()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
         self.sock.bind((self.bind, 0))
         self.timeout = timeout
-        self.seq = int(time.time()) & 0xFFFF
-        ip = ip or os.environ.get("K9GAME_IP")
         if ip:
             self.target = (ip, PORT)
         else:
@@ -239,8 +257,14 @@ class K9Game:
                 timeout: float | None = None, retries: int = 5) -> tuple[int, bytes]:
         timeout = self.timeout if timeout is None else timeout
         last = None
+        serial_seq = None
         for _ in range(retries):
-            seq = self.send(cmd, arg0, arg1, payload)
+            if isinstance(self.sock, SerialTransport) and serial_seq is not None:
+                seq = serial_seq
+                self.sock.sendto(self.packet(cmd, seq, arg0, arg1, payload), self.target)
+            else:
+                seq = self.send(cmd, arg0, arg1, payload)
+                serial_seq = seq
             try:
                 _, result, body = self.recv_reply(cmd, seq, timeout)
                 return result, body
@@ -262,6 +286,44 @@ class K9Game:
             raise K9Error(f"SD read of LBA {lba} failed (code 0x{result:02x})")
         return body[4:4 + 512]
 
+    def read_many(self, cmd: int, arguments: list[tuple[int, int]], window: int = 4):
+        """Pipeline read-only requests without changing the FPGA command set."""
+        if cmd not in (CMD_SD_READ, CMD_FL_READ):
+            raise ValueError('Only non-mutating reads may use this pipeline')
+        if not 1 <= window <= 4:
+            raise ValueError('Read window must be 1..4')
+        if not isinstance(self.sock, SerialTransport):
+            return [self.request(cmd, a, b, timeout=1) for a, b in arguments]
+        results = [None] * len(arguments)
+        for first in range(0, len(arguments), window):
+            pending = {}
+            packets = []
+            for i in range(first, min(first + window, len(arguments))):
+                seq = self._next_seq()
+                pending[seq] = i
+                packets.append(self.packet(cmd, seq, *arguments[i]))
+            self.sock.send_many(packets)
+            while pending:
+                try:
+                    seq, code, body = self.recv_reply(cmd, set(pending), 1)
+                except TimeoutError:
+                    # Reconcile each missing immutable read with its own reply.
+                    for seq, i in list(pending.items()):
+                        results[i] = self.request(cmd, *arguments[i], timeout=1)
+                    pending.clear()
+                    break
+                results[pending.pop(seq)] = (code, body)
+        return results
+
+    def sd_read_blocks(self, lbas: list[int]) -> list[bytes]:
+        replies = self.read_many(CMD_SD_READ, [(lba, 0) for lba in lbas])
+        blocks = []
+        for lba, (code, body) in zip(lbas, replies):
+            if code or len(body) != 516 or struct.unpack_from('<I', body)[0] != lba:
+                raise K9Error(f'SD read failed or wrong sector returned: {lba}')
+            blocks.append(body[4:])
+        return blocks
+
     def sd_init(self) -> Status:
         _, body = self.request(CMD_SD_INIT, timeout=5.0, retries=2)
         return Status.parse(body)
@@ -273,15 +335,24 @@ class K9Game:
     def sd_write_blocks(self, blocks: list[tuple[int, bytes]], window: int = 4,
                         progress=None) -> None:
         """Write (lba, 512 bytes) blocks with a sliding window and retries."""
+        if not 1 <= window <= 4 or any(len(data) != 512 for _, data in blocks):
+            raise ValueError('SD writes require 512-byte sectors and window 1..4')
         pending: dict[int, tuple[int, bytes, float, int]] = {}
         queue = list(reversed(blocks))
         done = 0
         total = len(blocks)
         while queue or pending:
+            batch = []
             while queue and len(pending) < window:
                 lba, data = queue.pop()
-                seq = self.send(CMD_SD_WRITE, lba, 0, data)
+                if isinstance(self.sock, SerialTransport):
+                    seq = self._next_seq()
+                    batch.append(self.packet(CMD_SD_WRITE, seq, lba, 0, data))
+                else:
+                    seq = self.send(CMD_SD_WRITE, lba, 0, data)
                 pending[seq] = (lba, data, time.monotonic(), 0)
+            if batch:
+                self.sock.send_many(batch)
             try:
                 seq, result, _ = self.recv_reply(CMD_SD_WRITE, set(pending), 0.5)
             except TimeoutError:
@@ -291,7 +362,11 @@ class K9Game:
                         del pending[seq]
                         if tries >= 8:
                             raise K9Error(f"SD write of LBA {lba} timed out")
-                        new = self.send(CMD_SD_WRITE, lba, 0, data)
+                        if isinstance(self.sock, SerialTransport):
+                            new = seq
+                            self.sock.sendto(self.packet(CMD_SD_WRITE, seq, lba, 0, data), self.target)
+                        else:
+                            new = self.send(CMD_SD_WRITE, lba, 0, data)
                         pending[new] = (lba, data, now, tries + 1)
                 continue
             lba, data, _, tries = pending.pop(seq)
@@ -583,7 +658,8 @@ def progress_bar(label: str):
 
 
 def cmd_status(k9: K9Game, args) -> None:
-    print(f"talking to {k9.target[0]}:{PORT} from {k9.bind}")
+    target = k9.target[0] if isinstance(k9.sock, SerialTransport) else f"{k9.target[0]}:{PORT}"
+    print(f"talking to {target} from {k9.bind}")
     print(k9.status().describe())
 
 
@@ -954,6 +1030,7 @@ def cmd_mem_read(k9: K9Game, args) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--bind", help="local IPv4 address of the adapter wired to the board")
+    parser.add_argument("--port", help="ESP32 USB port, e.g. COM7 (auto-detected by default)")
     parser.add_argument("--ip", help="board IP (default 169.254.75.57, or broadcast)")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1033,7 +1110,7 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "offline", False):
         args.func(None, args)
         return 0
-    k9 = K9Game(args.bind, args.ip)
+    k9 = K9Game(args.bind, args.ip, port=args.port)
     try:
         args.func(k9, args)
     except (K9Error, OSError, ValueError) as exc:

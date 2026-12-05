@@ -12,7 +12,8 @@
 module k9nes_top (
     input  wire        clk_25m,
     input  wire [3:0]  key_n,
-    input  wire        pad_uart_rx,
+    input wire spi_sck, spi_mosi, spi_cs_n,
+    output wire spi_miso, spi_ready,
     output wire [1:0]  led,
 
     output wire        tmds_clk_p,
@@ -33,15 +34,6 @@ module k9nes_top (
     output wire        sd_mosi,
     input  wire        sd_miso,
 
-    output wire        eth_tx_clk,
-    output wire [3:0]  eth_tx_data,
-    output wire        eth_tx_ctl,
-    output wire        eth_rst_n,
-    input  wire        eth_rx_clk,
-    input  wire [3:0]  eth_rx_data,
-    input  wire        eth_rx_ctl,
-    output wire        eth_mdc,
-    inout  wire        eth_mdio,
 
     output wire        flash_cs_n,
     output wire        flash_mosi,
@@ -54,12 +46,11 @@ module k9nes_top (
     // ------------------------------------------------------------------
     wire clk, fclk, clk_sdpin, nes_locked;
     wire clk_pixel, clk_pixel5, hdmi_locked;
-    wire clk_200m, ref_locked;
     wire ps_en, ps_incdec, ps_done;
     k9_clocks clocks (
         .clk_25m, .clk_nes(clk), .clk_sdram(fclk), .clk_sdpin, .nes_locked,
         .ps_en, .ps_incdec, .ps_done,
-        .clk_pixel, .clk_pixel5, .hdmi_locked, .clk_200m, .ref_locked
+        .clk_pixel, .clk_pixel5, .hdmi_locked
     );
 
     logic [15:0] rst_pipe = '1;
@@ -271,23 +262,14 @@ module k9nes_top (
     // ------------------------------------------------------------------
     // Ethernet
     // ------------------------------------------------------------------
-    assign eth_rst_n = 1'b1;
-    assign eth_mdc = 1'b0;
-    assign eth_mdio = 1'bz;
     wire [9:0] rx_dout;
-    wire rx_empty, rx_rd_en;
+    wire rx_empty, rx_rd_en, tx_wr_en, tx_room, tx_commit, link_activity, command_busy;
     wire [7:0] tx_din;
-    wire tx_wr_en, tx_room, tx_commit, eth_activity;
-    (* mark_debug = "true" *) wire eth_clk_beat;
-    (* mark_debug = "true" *) logic [7:0] dbg_rx_seen = 0;
-    always_ff @(posedge clk) if (!rx_empty && dbg_rx_seen != 8'hff) dbg_rx_seen <= dbg_rx_seen + 1'b1;
-    k9_eth eth (
-        .clk_200m, .ref_locked,
-        .eth_rx_clk, .eth_rx_data, .eth_rx_ctl,
-        .eth_tx_clk, .eth_tx_data, .eth_tx_ctl,
-        .sys_clk(clk), .sys_rst(rst),
-        .rx_dout, .rx_empty, .rx_rd_en,
-        .tx_din, .tx_wr_en, .tx_room, .tx_commit, .eth_activity, .eth_clk_beat
+    k9_spi_link link (
+        .link_clk(fclk), .sys_clk(clk), .sys_rst(rst),
+        .spi_sck, .spi_mosi, .spi_cs_n, .spi_miso, .spi_ready,
+        .rx_dout, .rx_empty, .rx_rd_en, .tx_din, .tx_wr_en,
+        .tx_room, .tx_commit, .command_busy, .link_activity
     );
 
     wire fl_go, fl_done, fl_rd_valid, iprog_go;
@@ -312,9 +294,9 @@ module k9nes_top (
                     .raw_we(icap_we), .raw_idx(icap_idx), .raw_word(icap_word), .raw_n(icap_n));
 
     k9_system #(.CLK_HZ(21_484_375), .BUILD_ID(`K9_BUILD_ID)) system (
-        .clk(clk), .rst(rst), .key_n, .pad_uart_rx,
+        .clk(clk), .rst(rst), .key_n,
         .rx_dout, .rx_empty, .rx_rd_en,
-        .tx_din, .tx_wr_en, .tx_room, .tx_commit, .eth_activity,
+        .tx_din, .tx_wr_en, .tx_room, .tx_commit, .link_activity, .command_busy,
         .sd_init_req, .sd_rd_req, .sd_wr_req, .sd_lba,
         .sd_ready, .sd_busy, .sd_done, .sd_err, .sd_err_code, .sd_sdhc,
         .sd_rd_data, .sd_rd_valid, .sd_wr_addr, .sd_wr_data,

@@ -23,9 +23,8 @@ module k9_system #(
     input  wire        clk,
     input  wire        rst,
     input  wire [3:0]  key_n,
-    input  wire        pad_uart_rx,
 
-    // Ethernet FIFOs
+    // K9G packet stream
     input  wire [9:0]  rx_dout,
     input  wire        rx_empty,
     output logic       rx_rd_en,
@@ -33,7 +32,8 @@ module k9_system #(
     output logic       tx_wr_en,
     input  wire        tx_room,
     output logic       tx_commit,
-    input  wire        eth_activity,
+    input  wire        link_activity,
+    output wire        command_busy,
 
     // SD card
     output logic       sd_init_req,
@@ -441,15 +441,8 @@ module k9_system #(
 
     // input
     logic [11:0] joy_net1, joy_net2;
-    wire [11:0] joy_uart1, joy_uart2;
-    wire uart_menu;
-    logic uart_menu_prev;
-    k9_uart_pad #(.CLK_HZ(CLK_HZ)) wireless_pad (
-        .clk, .rst, .rx(pad_uart_rx), .joy1(joy_uart1), .joy2(joy_uart2),
-        .menu(uart_menu), .connected()
-    );
-    wire [11:0] joy_all1 = joy_net1 | joy_uart1;
-    wire [11:0] joy_all2 = joy_net2 | joy_uart2;
+    wire [11:0] joy_all1 = joy_net1;
+    wire [11:0] joy_all2 = joy_net2;
     // Above 67.1MHz the old fixed widths truncate one-second/half-second
     // limits. Preserve legacy widths and grow only for faster profiles.
     localparam integer HALF_TIMER_BITS = $clog2(CLK_HZ/2+1)>25 ? $clog2(CLK_HZ/2+1) : 25;
@@ -493,6 +486,7 @@ module k9_system #(
     assign ext_cmd=cmd;assign ext_arg0=arg0;assign ext_arg1=arg1;
     assign ext_payload_len=pk_len-16;assign ext_packet_data=pk_rd;
     assign ext_reply_addr=rp_i;
+    assign command_busy = state != ST_IDLE;
     assign rx_rd_en = state == ST_RX && !rx_empty;
 
     // Status block (48 bytes)
@@ -602,7 +596,6 @@ module k9_system #(
             ev_sel <= 0;
             joy_net1 <= 0;
             joy_net2 <= 0;
-            uart_menu_prev <= 0;
             pad_timer <= 0;
             mb_prev <= 0;
             ev_up <= 0; ev_down <= 0; ev_left <= 0; ev_right <= 0;
@@ -642,7 +635,6 @@ module k9_system #(
             end else pad_timer <= pad_timer + 1'b1;
 
             mb_prev <= mb;
-            uart_menu_prev <= uart_menu;
             keys_prev <= keys;
             if (menu_on) begin
                 if (pressed[7:4] != 0) rep_timer <= 0;
@@ -671,7 +663,6 @@ module k9_system #(
                     else hot_timer <= hot_timer + 1'b1;
                 end else hot_timer <= 0;
                 if (keys[0] && !keys_prev[0]) ev_menu <= 1;
-                if (uart_menu && !uart_menu_prev) ev_menu <= 1;
             end
 
             fl_go <= 0;
@@ -701,7 +692,7 @@ module k9_system #(
             end
 
             led[0] <= game_valid ? !menu_on : uptime[0];
-            led[1] <= eth_activity;
+            led[1] <= link_activity;
 
             // ----------------------------------------------------------
             // Main state machine

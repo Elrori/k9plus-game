@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""K9+ desktop ROM manager and Ethernet keyboard pad (standard-library only).
+"""K9+ desktop ROM manager and keyboard pad (Tk + pyserial for USB).
 
 All socket I/O belongs to one worker. In particular, PAD never races a sector
 reply from a second socket; transfers release the pad and suspend input.
@@ -41,7 +41,7 @@ class EventLog:
 
 class BoardWorker(threading.Thread):
     def __init__(self, events):
-        super().__init__(name="K9 Ethernet", daemon=True)
+        super().__init__(name="K9 transport", daemon=True)
         self.events = events
         self.tasks = queue.Queue()
         self.stop = threading.Event()
@@ -186,7 +186,7 @@ class BoardWorker(threading.Thread):
                 try:
                     status = self.board.status()
                 except k.K9Error:
-                    continue  # Flash reconfiguration briefly drops Ethernet.
+                    continue  # Flash reconfiguration briefly resets the transport.
                 self.events.put(("status", status))
                 if status.load_error:
                     raise k.K9Error("游戏加载失败：ROM 损坏、超出容量或不受核心支持")
@@ -304,12 +304,12 @@ class K9App:
         self.closing = False
         self.buttons = []
         self.bind_ip = tk.StringVar(value=k.guess_bind_address())
-        self.target_ip = tk.StringVar(value=k.DEFAULT_FPGA_IP)
+        self.target_ip = tk.StringVar(value="auto")
         self.filter = tk.StringVar()
         self.verify = tk.BooleanVar(value=True)
         self.replace = tk.BooleanVar(value=False)
         self.pad_enabled = tk.BooleanVar(value=True)
-        self.info = tk.StringVar(value="尚未连接 · 请确认板卡已上电、网线已连接")
+        self.info = tk.StringVar(value="尚未连接 · 请确认板卡已上电、ESP32 USB 已连接")
         self.task = tk.StringVar(value="就绪")
         self.mode = tk.StringVar(value="将 .nes / .gb / .gbc / .gba 原始文件放进 FAT32 卡的 rom 文件夹即可")
         self.pad_label = tk.StringVar(value="点击手柄区域，启用键盘输入")
@@ -343,9 +343,9 @@ class K9App:
         ttk.Label(header, text="K9+ 游戏中心", font=("Microsoft YaHei UI", 21, "bold")).pack(side="left")
         ttk.Label(header, text="NES  /  GB  /  GBC  /  GBA", foreground="#69778a").pack(side="left", padx=20, pady=(10, 0))
         connection = ttk.Frame(outer); connection.pack(fill="x", pady=(16, 8))
-        ttk.Label(connection, text="本机网卡").pack(side="left")
+        ttk.Label(connection, text="备用网卡").pack(side="left")
         self.bind_entry = ttk.Entry(connection, textvariable=self.bind_ip, width=18); self.bind_entry.pack(side="left", padx=(8, 16))
-        ttk.Label(connection, text="板卡 IP").pack(side="left")
+        ttk.Label(connection, text="USB 端口 / IP").pack(side="left")
         self.target_entry = ttk.Entry(connection, textvariable=self.target_ip, width=18); self.target_entry.pack(side="left", padx=8)
         self.connect_button = ttk.Button(connection, text="连接设备", command=self.connect); self.connect_button.pack(side="left", padx=8)
         self._button(connection, "刷新列表", lambda: self.submit("refresh")).pack(side="right")
@@ -379,7 +379,7 @@ class K9App:
         options = ttk.Frame(left); options.pack(fill="x", pady=8)
         ttk.Checkbutton(options, text="写后读回校验", variable=self.verify).pack(side="left")
         ttk.Checkbutton(options, text="允许替换同名文件", variable=self.replace).pack(side="left", padx=16)
-        ttk.Label(right, text="以太网键盘手柄", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(0, 8))
+        ttk.Label(right, text="USB 键盘手柄", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(0, 8))
         self.pad = tk.Canvas(right, width=288, height=182, background="#17253c", highlightthickness=3, highlightbackground="#d7deea", highlightcolor=self.BLUE, takefocus=True)
         self.pad.pack(fill="x")
         self.pad.create_text(144, 22, text="K9+  CONTROLLER", fill="#b8c8e0", font=("Segoe UI", 10, "bold"))
@@ -424,7 +424,7 @@ class K9App:
         disabled = self.busy or self.pending or self.closing
         for b in self.buttons:
             b.configure(state="normal" if self.connected and not disabled else "disabled")
-        # A blank new board cannot connect over Ethernet until JTAG bootstrap.
+        # A blank new board cannot accept commands until JTAG bootstrap.
         self.flash_button.configure(state="disabled" if disabled else "normal")
         if self.gba_mode and not self.native_gba:
             for b in self.sd_buttons: b.configure(state="disabled")

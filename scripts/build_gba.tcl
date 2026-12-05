@@ -23,15 +23,13 @@ if {[llength $argv] && [lindex $argv 0] eq "resume"} {
   exit
 }
 set nt [file join $root third_party nestang src hdmi2]
-set eth [file join $root third_party verilog-ethernet]
 set xr [file join $::env(XILINX_VIVADO) data ip xpm]
 read_verilog -sv [list [file join $xr xpm_cdc hdl xpm_cdc.sv] [file join $xr xpm_fifo hdl xpm_fifo.sv] [file join $xr xpm_memory hdl xpm_memory.sv]]
 source [file join $src source_list.tcl]
 set_property include_dirs $gba_probe_includes [current_fileset]
 read_verilog -sv $gba_probe_sources
 read_verilog -sv [glob [file join $nt *.sv]]
-foreach f {lfsr.v axis_gmii_rx.v axis_gmii_tx.v} {read_verilog [file join $eth $f]}
-foreach f {k9_clocks.sv k9_rgmii_rx_phy.sv rgmii_tx.sv k9_axis_register.sv k9_eth.sv sd_spi.sv spi_flash.sv k9_uart_pad.sv k9_system.sv} {read_verilog -sv [file join $root rtl $f]}
+foreach f {k9_clocks.sv k9_spi_link.sv sd_spi.sv spi_flash.sv k9_system.sv} {read_verilog -sv [file join $root rtl $f]}
 read_verilog -sv [glob [file join $gba_rtl *.sv]]
 set fh [open [file join $root constraints k9nes.xdc]];set xdc [read $fh];close $fh
 set xdc [string range $xdc 0 [expr {[string first "# NES clock -> SDRAM controller" $xdc]-1}]]

@@ -2,7 +2,7 @@
 module system_timer_case #(parameter integer HZ=68750000)(output reg done=0);
  reg clk=0,rst=1;always #5 clk=~clk;
  k9_system #(.CLK_HZ(HZ),.CORE_TYPE(4)) dut(.clk(clk),.rst(rst),
- .key_n(4'hf),.pad_uart_rx(1'b1),.rx_empty(1'b1),.rx_dout(10'd0),.tx_room(1'b1),
+ .key_n(4'hf),.rx_empty(1'b1),.rx_dout(10'd0),.tx_room(1'b1),
  .sd_ready(1'b0),.sd_busy(1'b0),.sd_done(1'b0),.sd_err(1'b0),
  .loader_done(1'b0),.loader_fail(1'b0),.ext_load_done(1'b0),.ext_load_error(1'b0),
  .ext_running(1'b0),.ext_reply_done(1'b0),.ext_busy(1'b0),.ext_failed(1'b0),.ext_flush_done(1'b0));

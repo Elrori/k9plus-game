@@ -139,7 +139,6 @@ module tb_system #(parameter CORE=1);
     wire [11:0] joy1, joy2;
     wire [1:0] led;
     logic [3:0] key_n = 4'hf;
-    logic pad_uart_rx = 1;
 
     logic ext_running=0, ext_flushed=0, ext_dirty=0;
     wire ext_flush, ext_load;
@@ -155,9 +154,9 @@ module tb_system #(parameter CORE=1);
         end else begin flush_cycles<=0;ext_flushed<=0;end
     end
     k9_system #(.CLK_HZ(CLK_HZ), .BUILD_ID(32'h1234_5678),.CORE_TYPE(CORE)) dut (
-        .clk, .rst, .key_n, .pad_uart_rx,
+        .clk, .rst, .key_n,
         .rx_dout, .rx_empty, .rx_rd_en,
-        .tx_din, .tx_wr_en, .tx_room(1'b1), .tx_commit, .eth_activity(1'b0),
+        .tx_din, .tx_wr_en, .tx_room(1'b1), .tx_commit, .link_activity(1'b0),
         .sd_init_req, .sd_rd_req, .sd_wr_req, .sd_lba,
         .sd_ready, .sd_busy, .sd_done, .sd_err, .sd_err_code, .sd_sdhc,
         .sd_rd_data, .sd_rd_valid, .sd_wr_addr, .sd_wr_data,
@@ -261,58 +260,25 @@ module tb_system #(parameter CORE=1);
         #3_000_000;
     endtask
 
-    task automatic uart_frame(input [15:0] a,input [15:0] b=0,input [7:0] flags=1);
-        logic [7:0] frame[0:9];
-        logic [7:0] crc;
-        frame[0]=8'ha5;frame[1]=8'h5a;frame[2]=1;frame[3]=0;frame[4]=flags;
-        frame[5]=a[7:0];frame[6]=a[15:8];frame[7]=b[7:0];frame[8]=b[15:8];crc=0;
-        for(int i=2;i<9;i++)begin
-            crc=crc^frame[i];
-            for(int j=0;j<8;j++)crc=crc[7]?(crc<<1)^8'h07:crc<<1;
-        end
-        frame[9]=crc;
-        for(int i=0;i<10;i++)begin
-            @(negedge clk);pad_uart_rx=0;repeat((CLK_HZ+57600)/115200)@(negedge clk);
-            for(int j=0;j<8;j++)begin
-                pad_uart_rx=frame[i][j];repeat((CLK_HZ+57600)/115200)@(negedge clk);
-            end
-            pad_uart_rx=1;repeat((CLK_HZ+57600)/115200)@(negedge clk);
-        end
-        repeat(8)@(negedge clk);
-    endtask
-    task automatic uart_press(input [15:0] buttons);
-        uart_frame(buttons);#3_000_000;uart_frame(0);#3_000_000;
-    endtask
     task automatic wireless_tests();
         int cursor_before;
         cursor_before=dut.cursor;
-        uart_press(16'h0020);
-        check(dut.cursor==cursor_before+1,"UART DOWN navigates native menu");
-        uart_press(16'h0010);
-        check(dut.cursor==cursor_before,"UART UP restores menu cursor");
-        uart_press(16'h0001);
-        wait(dut.state==dut.ST_IDLE&&!loading);#200_000;
-        check(nes_run&&!menu_on,"UART A loads game from menu");
-        send(8'h02,32'h00200001);#100_000;
-        uart_frame(16'h0c02,16'h0040,3);
-        check(joy1==12'hc03&&joy2==12'h060,"Ethernet plus UART merge for both players, including GBA L/R");
+        press(12'h020);check(dut.cursor==cursor_before+1,"K9G DOWN navigates menu");
+        press(12'h010);check(dut.cursor==cursor_before,"K9G UP restores cursor");
+        press(12'h001);wait(dut.state==dut.ST_IDLE&&!loading);#200_000;
+        check(nes_run&&!menu_on,"K9G A loads selected game");
+        send(8'h02,32'h00600c03);#100_000;
+        check(joy1==12'hc03&&joy2==12'h060,"atomic two-player PAD includes L/R");
         send(8'h01);wait_reply(8'h01,r);
-        check({r[31],r[30]}==16'h0c03&&{r[33],r[32]}==16'h0060,"status reports merged input");
-        send(8'h02,0);#100_000;
-        check(joy1==12'hc02&&joy2==12'h040,"network release does not erase wireless input");
-        uart_frame(0,0,0);check(joy1==0&&joy2==0,"wireless disconnect releases both players");
-        uart_frame(16'h1000);wait(menu_on);wait(dut.state==dut.ST_IDLE);#100_000;
-        check(menu_on&&joy1==0,"Share opens menu and masks game inputs");
-        uart_frame(0);uart_press(16'h0002);
-        check(!menu_on&&nes_run,"UART B resumes game");
-        // Wireless heartbeats keep held buttons even when Ethernet times out.
-        for(int i=0;i<60;i++)begin uart_frame(16'h0010);#9_000_000;end
-        check(joy1==12'h010,"wireless hold survives Ethernet watchdog");
-        #260_000_000;check(joy1==0&&joy2==0,"250ms UART watchdog clears stale buttons");
-        for(int i=0;i<60;i++)begin uart_frame(16'h000c);#9_000_000;end
-        check(menu_on,"wireless SELECT+START hold opens menu");
-        uart_frame(0);
-        if(errors==0)$display("TB_WIRELESS_SYSTEM_PASS");else $fatal(1,"wireless integration failed");
+        check({r[31],r[30]}==16'h0c03&&{r[33],r[32]}==16'h0060,"status reports unified input");
+        send(8'h02,0);#100_000;check(joy1==0&&joy2==0,"PAD releases both players");
+        send(8'h30,1);wait(menu_on);wait(dut.state==dut.ST_IDLE);#100_000;
+        check(menu_on&&joy1==0,"CMD_MENU opens menu and masks input");
+        send(8'h30,0);wait_reply(8'h30,r);check(!menu_on&&nes_run,"CMD_MENU resumes game");
+        for(int i=0;i<60;i++)begin send(8'h02,32'h10);#10_000_000;end
+        check(joy1==12'h010,"PAD heartbeat preserves held input");
+        #510_000_000;check(joy1==0&&joy2==0,"500ms watchdog releases stalled gateway");
+        if(errors==0)$display("TB_WIRELESS_SYSTEM_PASS");else $fatal(1,"K9G input integration failed");
         $finish;
     endtask
 
@@ -385,9 +351,8 @@ module tb_system #(parameter CORE=1);
         wait(ext_load);wait(dut.state==dut.ST_IDLE&&!loading);#200000;
         check(ext_running&&!menu_on&&dut.cur_game==26,$sformatf("formal GBA loader selection acknowledged run=%b menu=%b cur=%d error=%b",ext_running,menu_on,dut.cur_game,dut.load_error));
         ext_dirty=1;
-        uart_frame(16'h1000);wait(menu_on);wait(dut.state==dut.ST_IDLE);#100000;
+        send(8'h30,1);wait(menu_on);wait(dut.state==dut.ST_IDLE);#100000;
         check(menu_on&&ext_running,"ESC opens menu without resetting running cartridge");
-        uart_frame(0);
         send(8'h30,0);wait_reply(8'h30,r);
         check(!menu_on&&ext_running,"resume preserves running cartridge");
         send(8'h11,0);wait_reply(8'h11,r);

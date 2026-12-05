@@ -10,7 +10,8 @@
 module k9gb_top (
     input  wire        clk_25m,
     input  wire [3:0]  key_n,
-    input  wire        pad_uart_rx,
+    input wire spi_sck, spi_mosi, spi_cs_n,
+    output wire spi_miso, spi_ready,
     output wire [1:0]  led,
 
     output wire        tmds_clk_p,
@@ -31,15 +32,6 @@ module k9gb_top (
     output wire        sd_mosi,
     input  wire        sd_miso,
 
-    output wire        eth_tx_clk,
-    output wire [3:0]  eth_tx_data,
-    output wire        eth_tx_ctl,
-    output wire        eth_rst_n,
-    input  wire        eth_rx_clk,
-    input  wire [3:0]  eth_rx_data,
-    input  wire        eth_rx_ctl,
-    output wire        eth_mdc,
-    inout  wire        eth_mdio,
 
     output wire        flash_cs_n,
     output wire        flash_mosi,
@@ -52,12 +44,12 @@ module k9gb_top (
     // clk_ram 66.67 MHz for the SDRAM.
     // ------------------------------------------------------------------
     wire clk, clk_ram, clk_sdpin, core_locked;
-    wire clk_pixel, clk_pixel5, hdmi_locked, clk_200m, ref_locked;
+    wire clk_pixel, clk_pixel5, hdmi_locked;
     wire ps_en, ps_incdec, ps_done;
     k9_clocks #(.CORE_MULT(32.0), .CORE_DIV(1), .CORE_O0(24.0), .CORE_O1(12)) clocks (
         .clk_25m, .clk_nes(clk), .clk_sdram(clk_ram), .clk_sdpin, .nes_locked(core_locked),
         .ps_en, .ps_incdec, .ps_done,
-        .clk_pixel, .clk_pixel5, .hdmi_locked, .clk_200m, .ref_locked
+        .clk_pixel, .clk_pixel5, .hdmi_locked
     );
     logic [15:0] rst_pipe = '1;
     always_ff @(posedge clk) rst_pipe <= core_locked ? {rst_pipe[14:0], 1'b0} : '1;
@@ -247,18 +239,14 @@ module k9gb_top (
         .wr_addr(sd_wr_addr), .wr_data(sd_wr_data)
     );
 
-    assign eth_rst_n = 1'b1;
-    assign eth_mdc = 1'b0;
-    assign eth_mdio = 1'bz;
     wire [9:0] rx_dout;
-    wire rx_empty, rx_rd_en, tx_wr_en, tx_room, tx_commit, eth_activity;
+    wire rx_empty, rx_rd_en, tx_wr_en, tx_room, tx_commit, link_activity, command_busy;
     wire [7:0] tx_din;
-    k9_eth eth (
-        .clk_200m, .ref_locked,
-        .eth_rx_clk, .eth_rx_data, .eth_rx_ctl, .eth_tx_clk, .eth_tx_data, .eth_tx_ctl,
-        .sys_clk(clk), .sys_rst(rst),
-        .rx_dout, .rx_empty, .rx_rd_en,
-        .tx_din, .tx_wr_en, .tx_room, .tx_commit, .eth_activity, .eth_clk_beat()
+    k9_spi_link link (
+        .link_clk(clk_ram), .sys_clk(clk), .sys_rst(rst),
+        .spi_sck, .spi_mosi, .spi_cs_n, .spi_miso, .spi_ready,
+        .rx_dout, .rx_empty, .rx_rd_en, .tx_din, .tx_wr_en,
+        .tx_room, .tx_commit, .command_busy, .link_activity
     );
 
     wire fl_go, fl_done, fl_rd_valid, iprog_go;
@@ -284,9 +272,9 @@ module k9gb_top (
 
     k9_system #(.CLK_HZ(33_333_333), .BUILD_ID(`K9_BUILD_ID), .CORE_TYPE(8'd2),
                 .MAX_ROM_BYTES(4 * 1024 * 1024)) system (
-        .clk(clk), .rst(rst), .key_n, .pad_uart_rx,
+        .clk(clk), .rst(rst), .key_n,
         .rx_dout, .rx_empty, .rx_rd_en,
-        .tx_din, .tx_wr_en, .tx_room, .tx_commit, .eth_activity,
+        .tx_din, .tx_wr_en, .tx_room, .tx_commit, .link_activity, .command_busy,
         .sd_init_req, .sd_rd_req, .sd_wr_req, .sd_lba,
         .sd_ready, .sd_busy, .sd_done, .sd_err, .sd_err_code, .sd_sdhc,
         .sd_rd_data, .sd_rd_valid, .sd_wr_addr, .sd_wr_data,

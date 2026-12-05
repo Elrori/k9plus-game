@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 set(CMAKE_C_STANDARD 11)
-set(PROJECT_VER "1.0.1")
+set(PROJECT_VER "2.0.0")
 get_filename_component(REPO_ROOT "../.." ABSOLUTE)
 set(BLUEPAD32_ROOT "${REPO_ROOT}/build/deps/bluepad32" CACHE PATH "Pinned Bluepad32 checkout")
 if(NOT EXISTS "${BLUEPAD32_ROOT}/external/btstack/port/esp32/components/btstack/CMakeLists.txt")

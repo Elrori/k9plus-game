@@ -63,6 +63,16 @@ def load_release(manifest=MANIFEST, root=ROOT):
 
 def read_flash(board, address, size, progress=lambda *a: None, label='backup'):
     data = bytearray()
+    if isinstance(getattr(board, 'sock', None), k.SerialTransport):
+        for base in range(0, size, 16384):
+            args = [(address + offset, min(512, size - offset))
+                    for offset in range(base, min(size, base + 16384), 512)]
+            for (location, count), (result, raw) in zip(args, board.read_many(k.CMD_FL_READ, args)):
+                if result or len(raw) != count + 4:
+                    raise RuntimeError(f'Flash read failed at {location:#x}')
+                data.extend(raw[4:])
+            progress(label, len(data), size)
+        return bytes(data)
     for offset in range(0, size, 512):
         count = min(512, size - offset)
         result, raw = board.request(k.CMD_FL_READ, address + offset, count, timeout=1)
@@ -303,7 +313,7 @@ def deploy(board, bootstrap=False, vivado=DEFAULT_VIVADO, progress=lambda *a: No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--bind'); parser.add_argument('--ip')
+    parser.add_argument('--bind'); parser.add_argument('--ip'); parser.add_argument('--port')
     parser.add_argument('--bootstrap-jtag', action='store_true')
     parser.add_argument('--vivado', default=DEFAULT_VIVADO)
     parser.add_argument('--check', action='store_true', help='Local validation; no network/JTAG')
@@ -315,7 +325,7 @@ def main():
         return
     if not args.yes:
         parser.error('Use game center confirmation, or --yes after saving and opening the board menu')
-    board = k.K9Game(args.bind, args.ip)
+    board = k.K9Game(args.bind, args.ip, port=args.port)
     try:
         deploy(board, args.bootstrap_jtag, args.vivado)
     finally:

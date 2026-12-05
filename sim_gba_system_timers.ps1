@@ -7,7 +7,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item (Join-Path $root rtl/menu_text.mem) $out -Force
 Push-Location $out
 try{
- & (Join-Path $VivadoBin xvlog.bat) -sv (Join-Path $root rtl/k9_uart_pad.sv) (Join-Path $root rtl/k9_system.sv) (Join-Path $root tests/tb_gba_system_timers.sv)
+ & (Join-Path $VivadoBin xvlog.bat) -sv (Join-Path $root rtl/k9_system.sv) (Join-Path $root tests/tb_gba_system_timers.sv)
  if($LASTEXITCODE-ne 0){throw "compile failed"}
  & (Join-Path $VivadoBin xelab.bat) tb_gba_system_timers -s sim -timescale 1ns/1ps
  if($LASTEXITCODE-ne 0){throw "elaboration failed"}

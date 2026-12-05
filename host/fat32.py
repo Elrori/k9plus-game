@@ -223,8 +223,11 @@ class Fat32:
         chain = self.chain(entry.cluster) if entry.cluster else []
         if len(chain) * self.cluster_bytes < entry.size:
             raise FatError(f"{entry.name}: truncated FAT chain")
-        return b"".join(self._read(self.cluster_lba(c) + s)
-                        for c in chain for s in range(self.spc))[:entry.size]
+        lbas = [self.cluster_lba(c) + s for c in chain for s in range(self.spc)]
+        board = getattr(self._read, '__self__', None)
+        if board is not None and callable(getattr(board, 'sd_read_blocks', None)):
+            return b''.join(board.sd_read_blocks(lbas))[:entry.size]
+        return b"".join(self._read(lba) for lba in lbas)[:entry.size]
 
     def _allocate(self, count: int) -> list[int]:
         # Fragmentation is normal on cards populated with an ordinary file copy.

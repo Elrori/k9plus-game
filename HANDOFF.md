@@ -1,5 +1,32 @@
 # 交接单（HANDOFF）
 
+## 2026-12-05：ESP32-C3 SPI 网关已固化
+
+- 用户授权 FPGA/ESP 实现并下载；原接线 GPIO4/5/6/7/8 → N4/P4/M6/L5/L3，
+  分别 SCK/MOSI/MISO/CS#/READY，8 MHz mode 0。FPGA 删除 Ethernet/UART 手柄前端及
+  200 MHz 专用 MMCM；保留 K9G 命令、GBA 四路缓存和原机节拍。
+- ESP32-C3 SuperMini 原生 USB COM7，固件 2.0.0（最终 esp_build8/flash8）。
+  AP K9-Gamepad / k9gamepad，192.168.4.1；BLE 双座位实现，实体手柄当前 0 个。
+  100/15 ms 被动 BLE 扫描修复连续扫描导致热点 WPA 握手超时。
+- 三槽均已持久下载/整槽回读：NES 6b13796c、GB 6b137d21、GBA 6b0ac009。
+  GBA ID 沿用 paced 版，但新 SPI BIN 哈希不同，必须用发布清单判别版本。
+  当前返回 NES 菜单，PC WLAN 已恢复 MTK-SDR，来源按键全释放。
+- 全部布局布线时序通过；GBA 27818 LUT/18180 FF/73 BRAM/47 DSP/2 MMCM，
+  setup +0.722 ns、hold +0.017 ns。NES +1.188/+0.025，GB +2.613/+0.057。
+- 实测网页与 USB 来源独立释放/超时，菜单上下，P50 6.03/P95 17.63 ms（含回读）。
+  USB SD 写 124.9/read 161.9 KiB/s；512 KiB 临时文件往返校验并删除。
+  BIST 64 KiB 零错，MEM_READ 2048，P1/P2 输入、四种游戏启动/截图均通过。
+  宝可梦开场 30 秒 59.4104 fps，SD 暂停 0.5199%，A 新增欠载 0，与名义节拍一致。
+- MBR、21 项目录/链、六份 SAV 哈希迁移前后不变；宝可梦 generation6。
+  build/spi_gateway_20261205/flash_deploy 保存原三槽双读备份、部署报告；
+  esp_before_4mb.bin 是原 ESP 完整备份，普通更新保留 NVS。
+- host 默认自动 USB，显式 --port COM7；gba/profile/probe/firmware 都已支持。
+  prepare_wireless.ps1 保留名字但现在构建/审计 SPI；不会写硬件。
+  发布包 build/releases/spi_gateway_20261205_v1、host/firmware_release.json 同步。
+- **未验收**：手机真实触摸/后台释放、两只实体 BLE 手柄同时接入/重连/射频共存、
+  完整断电重启。不可把软件双座位或两网页测试说成两实体蓝牙已通过。
+  详见 docs/SPI_GATEWAY_20261205.md 和同目录 JSON/日志。
+
 ## 2026-12-04：GBA真机节拍校准已上板
 
 - 在四路缓存版基础上新增均匀有理数时钟门控，GBA_ORIGINAL_PACE默认1。

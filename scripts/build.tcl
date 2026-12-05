@@ -1,8 +1,8 @@
 # Non-project Vivado build for the K9+ NES console.
 set root [file normalize [file join [file dirname [info script]] ..]]
 set out [file join $root build]
+if {[info exists ::env(K9_NES_OUT)]} {set out [file normalize $::env(K9_NES_OUT)]}
 set nt [file join $root third_party nestang src]
-set eth [file join $root third_party verilog-ethernet]
 file mkdir $out
 cd $root
 
@@ -20,10 +20,6 @@ read_verilog -sv [list \
     [file join $xpm_root xpm_memory hdl xpm_memory.sv] \
     [file join $xpm_root xpm_fifo hdl xpm_fifo.sv]]
 
-read_verilog [list \
-    [file join $eth lfsr.v] \
-    [file join $eth axis_gmii_rx.v] \
-    [file join $eth axis_gmii_tx.v]]
 
 # NESTang core (unmodified)
 read_verilog -sv [list \
@@ -68,12 +64,8 @@ read_verilog -sv [list \
     rtl/sdram_k9.sv \
     rtl/sd_spi.sv \
     rtl/spi_flash.sv \
-    rtl/k9_rgmii_rx_phy.sv \
-    rtl/rgmii_tx.sv \
-    rtl/k9_axis_register.sv \
-    rtl/k9_eth.sv \
+    rtl/k9_spi_link.sv \
     rtl/nes_video.sv \
-    rtl/k9_uart_pad.sv \
     rtl/k9_system.sv \
     rtl/k9nes_top.sv]
 read_xdc constraints/k9nes.xdc

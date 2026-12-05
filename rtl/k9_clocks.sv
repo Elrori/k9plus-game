@@ -33,9 +33,7 @@ module k9_clocks #(
     output wire ps_done,
     output wire clk_pixel,
     output wire clk_pixel5,
-    output wire hdmi_locked,
-    output wire clk_200m,
-    output wire ref_locked
+    output wire hdmi_locked
 );
     wire nes_fb, nes_fb_buf, nes_c0, nes_c1, nes_c2, aux_raw;
     MMCME2_ADV #(
@@ -86,20 +84,4 @@ module k9_clocks #(
     BUFG pixel5_bufg (.I(hdmi_c0), .O(clk_pixel5));
     BUFG pixel_bufg (.I(hdmi_c1), .O(clk_pixel));
 
-    wire ref_fb, ref_fb_buf, ref_c0;
-    MMCME2_BASE #(
-        .BANDWIDTH("OPTIMIZED"),
-        .CLKIN1_PERIOD(40.0),
-        .DIVCLK_DIVIDE(1),
-        .CLKFBOUT_MULT_F(40.0),
-        .CLKOUT0_DIVIDE_F(5.0)
-    ) ref_mmcm (
-        .CLKIN1(clk_25m), .CLKFBIN(ref_fb_buf), .CLKFBOUT(ref_fb), .CLKFBOUTB(),
-        .CLKOUT0(ref_c0), .CLKOUT0B(), .CLKOUT1(), .CLKOUT1B(),
-        .CLKOUT2(), .CLKOUT2B(), .CLKOUT3(), .CLKOUT3B(),
-        .CLKOUT4(), .CLKOUT5(), .CLKOUT6(),
-        .LOCKED(ref_locked), .PWRDWN(1'b0), .RST(1'b0)
-    );
-    BUFG ref_fb_bufg (.I(ref_fb), .O(ref_fb_buf));
-    BUFG ref_bufg (.I(ref_c0), .O(clk_200m));
 endmodule

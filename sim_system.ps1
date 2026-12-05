@@ -16,7 +16,6 @@ $nt = Join-Path $root "third_party\nestang\src"
 $files = @(
     (Join-Path $nt "game_loader.v"),
     (Join-Path $root "rtl\sd_spi.sv"),
-    (Join-Path $root "rtl\k9_uart_pad.sv"),
     (Join-Path $root "rtl\k9_system.sv"),
     (Join-Path $root "tests\sd_card_model.sv"),
     (Join-Path $root "tests\tb_system.sv")

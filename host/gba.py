@@ -285,7 +285,7 @@ def screenshot(board, path):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--bind'); p.add_argument('--ip')
+    p.add_argument('--bind'); p.add_argument('--ip'); p.add_argument('--port')
     sp = p.add_subparsers(dest='cmd', required=True)
     sp.add_parser('status')
     lp = sp.add_parser('load'); lp.add_argument('path', type=Path);lp.add_argument('--no-verify', action='store_true')
@@ -296,7 +296,7 @@ def main():
     sp.add_parser('resume')
     sp.add_parser('save')
     a = p.parse_args()
-    board = k.K9Game(bind=a.bind,ip=a.ip)
+    board = k.K9Game(bind=a.bind,ip=a.ip,port=a.port)
     try:
         # A native launch is valid from NES/GB as well: do not send GBA-only
         # diagnostics before SELECT has had a chance to switch the core.

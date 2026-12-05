@@ -6,12 +6,18 @@ create_clock -name board_clk_25m -period 40.000 [get_ports clk_25m]
 # The clock input feeds three MMCMs of clock column X0; the matching
 # CLOCK_DEDICATED_ROUTE BACKBONE is applied after synthesis in build.tcl.
 
-# Base board keys (active low) and core board LEDs.
-# XI050CD all_test/src/top.xdc: exter_io2[0] = N4, TF-side expansion H1.
-# Use expansion rather than R16 (board USB-UART RX: possible TX contention).
-# Pull up while the ESP32 is absent; input is 3.3V only.
-set_property -dict {PACKAGE_PIN N4 IOSTANDARD LVCMOS33 PULLUP TRUE} [get_ports pad_uart_rx]
-set_false_path -from [get_ports pad_uart_rx]
+# ESP32-C3 GPIO4/5/6/7/8 -> N4/P4/M6/L5/L3, 3.3V, common GND.
+set_property -dict {PACKAGE_PIN N4 IOSTANDARD LVCMOS33 PULLDOWN TRUE} [get_ports spi_sck]
+set_property -dict {PACKAGE_PIN P4 IOSTANDARD LVCMOS33 PULLDOWN TRUE} [get_ports spi_mosi]
+set_property -dict {PACKAGE_PIN M6 IOSTANDARD LVCMOS33 DRIVE 8 SLEW FAST} [get_ports spi_miso]
+set_property -dict {PACKAGE_PIN L5 IOSTANDARD LVCMOS33 PULLUP TRUE} [get_ports spi_cs_n]
+set_property -dict {PACKAGE_PIN L3 IOSTANDARD LVCMOS33 DRIVE 4 SLEW SLOW PULLUP TRUE} [get_ports spi_ready]
+# Asynchronous oversampled inputs terminate only at first-stage synchronizers.
+set_false_path -from [get_ports {spi_sck spi_mosi spi_cs_n}] -to [get_cells -hier -filter {NAME =~ *link/sck_sync_reg[0] || NAME =~ *link/mosi_sync_reg[0] || NAME =~ *link/cs_sync_reg[0]}]
+# MISO must settle within the remaining half-period at 8MHz after synchronization.
+set_max_delay -datapath_only 15 -from [get_cells -hier -filter {NAME =~ *link/miso_reg}] -to [get_ports spi_miso]
+set_false_path -from [get_ports spi_cs_n] -to [get_ports spi_miso]
+set_false_path -to [get_ports spi_ready]
 
 set_property PACKAGE_PIN V18 [get_ports {key_n[0]}]
 set_property PACKAGE_PIN V19 [get_ports {key_n[1]}]
@@ -108,30 +114,6 @@ set_property SLEW FAST [get_ports {sd_cs_n sd_mosi sd_sck}]
 set_false_path -to [get_ports {sd_cs_n sd_mosi sd_sck}]
 set_false_path -from [get_ports sd_miso]
 
-# RGMII Ethernet PHY 0 (RJ45 behind U11), as in the verified FM radio design.
-set_property PACKAGE_PIN W4 [get_ports eth_tx_clk]
-set_property PACKAGE_PIN V4 [get_ports eth_rx_clk]
-set_property PACKAGE_PIN Y4 [get_ports eth_tx_ctl]
-set_property PACKAGE_PIN AA1 [get_ports eth_rx_ctl]
-set_property PACKAGE_PIN AA3 [get_ports {eth_tx_data[0]}]
-set_property PACKAGE_PIN AA4 [get_ports {eth_tx_data[1]}]
-set_property PACKAGE_PIN AB5 [get_ports {eth_tx_data[2]}]
-set_property PACKAGE_PIN AA5 [get_ports {eth_tx_data[3]}]
-set_property PACKAGE_PIN AB1 [get_ports {eth_rx_data[0]}]
-set_property PACKAGE_PIN AB2 [get_ports {eth_rx_data[1]}]
-set_property PACKAGE_PIN Y3  [get_ports {eth_rx_data[2]}]
-set_property PACKAGE_PIN AB3 [get_ports {eth_rx_data[3]}]
-set_property PACKAGE_PIN W21 [get_ports eth_mdc]
-set_property PACKAGE_PIN Y22 [get_ports eth_mdio]
-set_property IOSTANDARD LVCMOS33 [get_ports {eth_tx_clk eth_rx_clk eth_tx_ctl eth_rx_ctl eth_tx_data[*] eth_rx_data[*] eth_mdc eth_mdio}]
-set_property DRIVE 8 [get_ports {eth_tx_clk eth_tx_ctl eth_tx_data[*]}]
-set_property SLEW FAST [get_ports {eth_tx_clk eth_tx_ctl eth_tx_data[*]}]
-set_property PACKAGE_PIN W22 [get_ports eth_rst_n]
-set_property IOSTANDARD LVCMOS33 [get_ports eth_rst_n]
-create_clock -name phy0_rx_clk -period 8.000 [get_ports eth_rx_clk]
-set_false_path -from [get_ports {eth_rx_ctl eth_rx_data[*]}]
-set_false_path -to [get_ports {eth_tx_clk eth_tx_ctl eth_tx_data[*] eth_rst_n eth_mdc eth_mdio}]
-
 # Configuration SPI flash (MX25L12845G), used after configuration for core
 # images; CCLK goes through STARTUPE2.
 set_property PACKAGE_PIN T19 [get_ports flash_cs_n]
@@ -160,9 +142,7 @@ set_property CFGBVS VCCO [current_design]
 # FIFOs and synchronizers.
 set_clock_groups -asynchronous \
     -group [get_clocks -of_objects [get_pins {clocks/nes_mmcm/CLKOUT0 clocks/nes_mmcm/CLKOUT1 clocks/nes_mmcm/CLKOUT2}]] \
-    -group [get_clocks -of_objects [get_pins {clocks/hdmi_mmcm/CLKOUT0 clocks/hdmi_mmcm/CLKOUT1}]] \
-    -group [get_clocks phy0_rx_clk] \
-    -group [get_clocks -of_objects [get_pins clocks/ref_mmcm/CLKOUT0]]
+    -group [get_clocks -of_objects [get_pins {clocks/hdmi_mmcm/CLKOUT0 clocks/hdmi_mmcm/CLKOUT1}]]
 
 # NES clock -> SDRAM controller.  sdram_k9 samples CPU/PPU/loader requests only
 # in slot cycle c0, which is re-aligned to clkref and always falls exactly three
