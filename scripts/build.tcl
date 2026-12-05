@@ -3,6 +3,7 @@ set root [file normalize [file join [file dirname [info script]] ..]]
 set out [file join $root build]
 if {[info exists ::env(K9_NES_OUT)]} {set out [file normalize $::env(K9_NES_OUT)]}
 set nt [file join $root third_party nestang src]
+exec python -E [file join $root scripts prep_nes_src.py]
 file mkdir $out
 cd $root
 
@@ -21,7 +22,7 @@ read_verilog -sv [list \
     [file join $xpm_root xpm_fifo hdl xpm_fifo.sv]]
 
 
-# NESTang core (unmodified)
+# NESTang core; cart.sv has the checked K9 compatibility override.
 read_verilog -sv [list \
     [file join $nt t65 T65_Pack.v] \
     [file join $nt t65 T65_ALU.v] \
@@ -30,7 +31,7 @@ read_verilog -sv [list \
     [file join $nt apu.v] \
     [file join $nt ppu.v] \
     [file join $nt nes.v] \
-    [file join $nt cart.sv] \
+    [file join $root build nes_src cart.sv] \
     [file join $nt dpram.v] \
     [file join $nt EEPROM_24C0x.sv] \
     [file join $nt game_loader.v] \
@@ -67,6 +68,7 @@ read_verilog -sv [list \
     rtl/k9_spi_link.sv \
     rtl/nes_video.sv \
     rtl/k9_system.sv \
+    rtl/k9_nes_rom_quirks.sv \
     rtl/k9nes_top.sv]
 read_xdc constraints/k9nes.xdc
 

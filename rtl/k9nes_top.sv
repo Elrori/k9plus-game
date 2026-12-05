@@ -125,6 +125,11 @@ module k9nes_top (
     logic loading_r = 0;
     always_ff @(posedge clk) loading_r <= loading;
     wire loader_reset = loading & ~loading_r;
+    wire n163_separate_chr_ram;
+    k9_nes_rom_quirks rom_quirks (
+        .clk(clk), .reset(rst | loader_reset),
+        .strobe(load_strobe), .data(load_data), .n163_separate_chr_ram
+    );
 
     GameLoader loader (
         .clk(clk), .reset(rst | loader_reset), .downloading(loading),
@@ -145,7 +150,8 @@ module k9nes_top (
             loader_addr_mem <= loader_addr;
             loader_write_data_mem <= loader_write_data;
         end
-        if (loader_done) mapper_flags <= loader_flags;
+        if (loader_done) mapper_flags <= loader_flags |
+            {28'd0, n163_separate_chr_ram, 35'd0};
     end
 
     // ------------------------------------------------------------------

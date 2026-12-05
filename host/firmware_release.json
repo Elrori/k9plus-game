@@ -1,16 +1,16 @@
 {
-  "name": "K9 SPI gateway spi_gateway_20261205_v3",
+  "name": "K9 SPI gateway ESP 2.3.0 + NES Zelda CN fix 20261205",
   "board": "K9+ XC7A50T-FGG484 + XI050CD",
   "flash_jedec": "c22018",
   "images": [
     {
       "slot": "nes",
       "address": 0,
-      "build": "6b13796c",
-      "bit": "build/releases/spi_gateway_20261205_v3/nes/k9nes.bit",
-      "bit_sha256": "c5a0d8d7f4ac892a6d53f45b5f762cf5a5666bbf24945a5319b8dd9f5bef3549",
-      "bin": "build/releases/spi_gateway_20261205_v3/nes/k9nes.bin",
-      "bin_sha256": "538b3271925a9f61b52096812ed7e38c35dd033da61ef30e765cc131d4c3e250"
+      "build": "6b13d9c8",
+      "bit": "build/releases/nes_zelda_cn_20261205/k9nes.bit",
+      "bit_sha256": "02776fafd1e0e5e476641214406b93b7ed4bef7d06cb4f194c10bba39c66e4a8",
+      "bin": "build/releases/nes_zelda_cn_20261205/k9nes.bin",
+      "bin_sha256": "044fc024abcb2b54c5cb91d595d7a7032520316fd90e2063f795c32839c2b9ae"
     },
     {
       "slot": "gb",

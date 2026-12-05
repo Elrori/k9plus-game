@@ -1,3 +1,10 @@
+# 2026-12-05：NES 塞尔达中文版竖纹修复已固化
+
+- NES 新版 `6b13d9c8`，用户确认室外画面通过；Flash NES 槽全槽回读及启动版本核验通过。
+- 精确 CRC/长度识别该汉化 ROM，兼容独立 CHR RAM；普通 N163 不变，使用现有 SDRAM，不增 BRAM。
+- `scripts/prep_nes_src.py` 在构建时生成 cart 补丁；详见 `docs/NES_ZELDA_CN_20261205.md`。
+- 原槽备份 `build/zelda_diag/flash_deploy/nes_before.bin`；默认发布清单已更新 NES。GB/GBA/ESP 未改。
+
 # 交接单（HANDOFF）
 
 ## 2026-12-05：独立游戏中心与横屏网页（ESP 2.3.0）
