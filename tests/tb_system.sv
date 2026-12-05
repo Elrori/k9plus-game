@@ -381,6 +381,16 @@ module tb_system #(parameter CORE=1);
             else $fatal(1, "directory edge test failed");
             $finish;
         end
+        if ($test$plusargs("snesmenu")) begin
+            check(dut.native_mode && dut.game_count==3, "mixed native library");
+            check(dut.native_index[60]==1 && dut.native_index[124]==2 && dut.native_index[188]==5,
+                  "SNES appended without changing legacy indices");
+            send(8'h31,2);wait(iprog_go);
+            check(iprog_addr==24'hc00000 && fl_addr==24'hc00000,"SNES boots slot C00000");
+            check(u32(dut.boot_lba*512+8)==2,"SNES request index");
+            if(errors)$fatal(1,"SNES menu test failed");
+            $display("TB_SNES_MENU_PASS");$finish;
+        end
         if(CORE==4)gba_shell_tests();
         if($test$plusargs("wireless"))wireless_tests();
         if ($test$plusargs("native")) native_tests();

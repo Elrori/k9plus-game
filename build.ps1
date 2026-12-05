@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$Vivado = "D:\XILINX\Vivado\2019.1\bin\vivado.bat",
-    [ValidateSet("nes", "gb", "gba", "all")] [string]$Core = "nes"
+    [ValidateSet("nes", "gb", "gba", "snes", "all")] [string]$Core = "nes"
 )
 
 $ErrorActionPreference = "Stop"
@@ -18,7 +18,7 @@ try {
     # Generate shared assets once, before any bitstream: rewriting them between
     # cores would make the GBA source-freshness seal stale. Build sequentially
     # to fit the workstation's RAM; this command never touches hardware.
-    $cores = if ($Core -eq "all") { @("gba", "nes", "gb") } else { @($Core) }
+    $cores = if ($Core -eq "all") { @("gba", "nes", "gb", "snes") } else { @($Core) }
     New-Item -ItemType Directory -Force -Path build | Out-Null
     foreach ($kind in $cores) {
       if ($kind -eq "gba") {
@@ -38,7 +38,7 @@ try {
         python -E scripts\prep_gb_src.py
         if ($LASTEXITCODE -ne 0) { throw "GB source preparation failed" }
       }
-      $script = if ($kind -eq "gb") { "scripts\build_gb.tcl" } else { "scripts\build.tcl" }
+      $script = if ($kind -eq "snes") { "scripts\build_snes.tcl" } elseif ($kind -eq "gb") { "scripts\build_gb.tcl" } else { "scripts\build.tcl" }
       & $Vivado -mode batch -nojournal -log build\vivado_build_$kind.log -source $script
       if ($LASTEXITCODE -ne 0) { throw "$kind Vivado failed with exit code $LASTEXITCODE" }
     }

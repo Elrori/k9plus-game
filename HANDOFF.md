@@ -1,3 +1,39 @@
+# 2026-12-05：SNES 音频部分改善（用户要求停止，遗留TODO）
+
+- 用户反馈旋律失真、音量小、左右声道异常。已复现 Vivado 2019.1 高斯系数查表综合偏差：
+  自制 BRR 方波 RTL 峰值 28020，旧综合网表只有 10121，波形不同；HDMI 传输 320 个样本顺序/左右/位宽检查通过。
+- scripts/prep_snes_src.py 将 Gaussian 512x12 系数表显式放入 LUT ROM，保留原一级查表延迟；不改 third_party。
+  四种 BRR 滤波、正负样本、非整数音高、不同左右音量：修复网表与 RTL 共129个稳态样本完全一致。
+- 新增 tests/tb_snes_audio.sv、scripts/test_snes_audio.py；复现命令 python scripts/test_snes_audio.py --synth。
+  证据 build/snes/audio_test/result.json、audio_regression_allfilters.log；旧错误样本 audio_net_samples.txt。
+- 候选6b140815构建/时序通过，已JTAG下载并从SD启动SMW，loader无错误；未再截图。
+  LUT20852（+90）、BRAM75/75、DSP27；setup+1.397ns、hold+0.030ns。
+  镜像与报告 build/releases/snes_audiofix_20261205。Flash/默认发布清单仍为下节版本，未固化。
+- 用户试听结论：“有改善，但仍有异常。先这样吧，记个TODO。结束”。已停止调试；
+  后续需继续排查残余音频问题，不能把RTL/综合网表一致等同于实机音频全部修复。
+- 0.5秒 SMW 仿真只覆盖音频上传阶段，未据此宣称游戏声音验证通过；实机需用户试听。
+
+# 2026-12-05：SNES 已固化，存档与四面键收尾完成
+
+- SNES `6b13fc50`，Flash `0xC00000`；NES 菜单 `6b13f025`，Flash `0x000000`。
+  两槽均备份、全槽回读、保护尾部校验通过；从 Flash NES 菜单选 SMW 自动切 SNES 通过。
+- 当前板上运行 Super-Mario-World.smc；GB/GBA 槽未写。NES 保留 Zelda II CN 修复。
+- 存档复用 gba_save_store：/rom/<ROM CRC32>.SAV，263168字节双快照，CRC验证及损坏回退。
+  游戏内保存后返回菜单，等至少3秒再断电；切游戏/重启/主机SD访问自动等待flush。
+  自制 battery ROM 首次写5A、保存generation2；Flash重启后恢复5A且generation仍2，证明恢复后未重新初始化。
+  原始记录 build/snes/battery_first.log、battery_reboot.log；生成的测试ROM和测试SAV已从SD移除。
+- 暂停通过 BUFGCE 停核心，SDRAM/SD保持工作；恢复留31主时钟重新取数。
+  定时SDRAM仿真验证CPU/WRAM/DMA/双人串行输入、完整57344像素、存档维护读写及暂停恢复。
+  SNES保存适配仿真验证128KiB全字节恢复、命令期间flush、CRC坏副本回退；菜单/host/firmware测试通过。
+- 横条由显示缓存链路修复：寄存写地址/数据，XPM双口RAM使用WRITE_FIRST；修复后板上6次整帧纯红一致。
+  用户已确认画面可以，并要求后续不再截图；最终存档版本未再抓图，音频与更多游戏兼容性由试玩反馈。
+- ESP32 2.4.0 已下载且hash校验通过，网页A/B/X/Y/L/R，横屏圆摇杆；BLE双人席位逻辑未改。
+- 最终LUT20762/32600 (63.69%)，BRAM75/75，DSP27；setup +2.255ns，hold +0.032ns。
+- 发布 build/releases/snes_20261205（含四核便携清单、ESP、源码）；默认host清单已更新。
+  独立游戏中心 build/game_center/K9GameCenter-Windows.zip 已重打包，支持SNES固件文件选择。
+- 不支持增强芯片及完整512/隔行模式；PAL仍用NTSC主时钟；USB直接上传ROM存档不落盘。
+  源码来源/限制见 docs/SNES_PORT.md。备份在 build/snes/deploy_{snes,nes}_final。
+
 # 2026-12-05：NES 塞尔达中文版竖纹修复已固化
 
 - NES 新版 `6b13d9c8`，用户确认室外画面通过；Flash NES 槽全槽回读及启动版本核验通过。

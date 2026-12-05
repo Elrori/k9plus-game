@@ -1,34 +1,43 @@
 {
-  "name": "K9 SPI gateway ESP 2.3.0 + NES Zelda CN fix 20261205",
+  "name": "K9 SNES + persistent SRAM + ESP32 2.4.0 20261205",
   "board": "K9+ XC7A50T-FGG484 + XI050CD",
   "flash_jedec": "c22018",
   "images": [
     {
       "slot": "nes",
       "address": 0,
-      "build": "6b13d9c8",
-      "bit": "build/releases/nes_zelda_cn_20261205/k9nes.bit",
-      "bit_sha256": "02776fafd1e0e5e476641214406b93b7ed4bef7d06cb4f194c10bba39c66e4a8",
-      "bin": "build/releases/nes_zelda_cn_20261205/k9nes.bin",
-      "bin_sha256": "044fc024abcb2b54c5cb91d595d7a7032520316fd90e2063f795c32839c2b9ae"
+      "build": "6b13f025",
+      "bit": "build/releases/snes_20261205/nes/k9nes.bit",
+      "bit_sha256": "fedc1c4ee25bed19c7df04c3d300faa5f25ea160129bb7dba8d0d840f762d86d",
+      "bin": "build/releases/snes_20261205/nes/k9nes.bin",
+      "bin_sha256": "c5cbe991ac7060d51215f0fef983aad3036fd6d2400e84b4372dee133644fd2c"
     },
     {
       "slot": "gb",
       "address": 4194304,
       "build": "6b137d21",
-      "bit": "build/releases/spi_gateway_20261205_v3/gb/k9gb.bit",
+      "bit": "build/releases/snes_20261205/gb/k9gb.bit",
       "bit_sha256": "90453ef93762e6bbfca940d61e7c1c9c7e918b6467ea77538d42bcf67e6b6716",
-      "bin": "build/releases/spi_gateway_20261205_v3/gb/k9gb.bin",
+      "bin": "build/releases/snes_20261205/gb/k9gb.bin",
       "bin_sha256": "546cfc6da0c1ad1c8586ed3913b2b7e7ba7c41115e07968ccdcb5b2f59d07015"
     },
     {
       "slot": "gba",
       "address": 8388608,
       "build": "6b0ac009",
-      "bit": "build/releases/spi_gateway_20261205_v3/gba/k9gba.bit",
+      "bit": "build/releases/snes_20261205/gba/k9gba.bit",
       "bit_sha256": "090ae80815685826308ddf1154adef889ae1cbbf3d7bf456da8d8b644af8c068",
-      "bin": "build/releases/spi_gateway_20261205_v3/gba/k9gba.bin",
+      "bin": "build/releases/snes_20261205/gba/k9gba.bin",
       "bin_sha256": "deddb51cc3db4c6f8938a4122f941ae7c564a9e7da48e1c3d276e07a4e7af1ed"
+    },
+    {
+      "slot": "snes",
+      "address": 12582912,
+      "build": "6b13fc50",
+      "bit": "build/releases/snes_20261205/snes/k9snes.bit",
+      "bit_sha256": "4c418719ab4f08268469297b67fa1ff6d9163f4cda27f329d3287181e9123433",
+      "bin": "build/releases/snes_20261205/snes/k9snes.bin",
+      "bin_sha256": "03399f330e30bbf44a29a87533603d9b9f622f887101ddba66f9799c390b3241"
     }
   ]
 }

@@ -102,7 +102,7 @@ static uint32_t buttons(void) {
 }
 char* k9_gateway_status(char* out,unsigned n) {
     wifi_sta_list_t stations={0};esp_wifi_ap_get_sta_list(&stations);
-    snprintf(out,n,"{\"gateway\":\"K9 SPI 2.3\",\"spi_hz\":8000000,\"spi_transfers\":%lu,\"crc_errors\":%lu,\"timeouts\":%lu,\"usb_errors\":%lu,\"completed\":%lu,\"heap\":%lu,\"ap_clients\":%d,\"buttons\":%lu,\"ready\":%d,\"sd_commands\":%lu,\"sd_us\":%lu,\"spi_us\":%lu,\"usb_frames\":%lu,\"ble_seats\":%u,\"sd_submit_us\":%lu,\"sd_wait_us\":%lu,\"sd_finish_us\":%lu,\"sd_missing\":%lu,\"usb_replies\":%lu,\"usb_disconnected\":%lu,\"usb_short_write\":%lu,\"usb_duplicate\":%lu,\"usb_rejected\":%lu,\"usb_rx_bytes\":%lu,\"usb_noise\":%lu,\"fpga_buttons\":%lu,\"players\":[%u,%u,%u,%u,%u,%u]}",
+    snprintf(out,n,"{\"gateway\":\"K9 SPI 2.4\",\"spi_hz\":8000000,\"spi_transfers\":%lu,\"crc_errors\":%lu,\"timeouts\":%lu,\"usb_errors\":%lu,\"completed\":%lu,\"heap\":%lu,\"ap_clients\":%d,\"buttons\":%lu,\"ready\":%d,\"sd_commands\":%lu,\"sd_us\":%lu,\"spi_us\":%lu,\"usb_frames\":%lu,\"ble_seats\":%u,\"sd_submit_us\":%lu,\"sd_wait_us\":%lu,\"sd_finish_us\":%lu,\"sd_missing\":%lu,\"usb_replies\":%lu,\"usb_disconnected\":%lu,\"usb_short_write\":%lu,\"usb_duplicate\":%lu,\"usb_rejected\":%lu,\"usb_rx_bytes\":%lu,\"usb_noise\":%lu,\"fpga_buttons\":%lu,\"players\":[%u,%u,%u,%u,%u,%u]}",
         (unsigned long)transfers,(unsigned long)crc_errors,(unsigned long)link_timeouts,
         (unsigned long)usb_errors,(unsigned long)completed,(unsigned long)esp_get_free_heap_size(),stations.num,
         (unsigned long)buttons(),gpio_get_level(8),(unsigned long)sd_commands,

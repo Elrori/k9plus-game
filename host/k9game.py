@@ -52,7 +52,7 @@ CMD_REBOOT = 0x64
 CMD_FL_UNPROT = 0x65
 
 # Flash layout: the NES core boots from 0; other cores live in fixed slots.
-SLOTS = {"nes": 0x000000, "gb": 0x400000, "gba": 0x800000}
+SLOTS = {"nes": 0x000000, "gb": 0x400000, "gba": 0x800000, "snes": 0xC00000}
 TYPE_NES, TYPE_GB, TYPE_GBC = 1, 2, 3
 CMD_FB_READ = 0x40
 CMD_TEXT_READ = 0x41
@@ -494,6 +494,12 @@ def read_gb(path: pathlib.Path) -> tuple[bytes, int]:
 
 
 def read_rom(path: pathlib.Path) -> tuple[bytes, int]:
+    if path.suffix.lower() in (".sfc", ".smc"):
+        import snes
+        try:
+            return snes.read_rom(path), 5
+        except ValueError as exc:
+            raise K9Error(f"{path.name}: {exc}") from exc
     if path.suffix.lower() in (".gb", ".gbc"):
         return read_gb(path)
     return read_nes(path), TYPE_NES
@@ -535,7 +541,7 @@ def build_library(roms: list[pathlib.Path], label: str = "K9+ NES") -> tuple[byt
 
 def collect_roms(items: list[str], include_gba: bool = False) -> list[pathlib.Path]:
     roms = []
-    extensions=(".nes", ".gb", ".gbc", ".gba") if include_gba else (".nes", ".gb", ".gbc")
+    extensions=(".nes", ".gb", ".gbc", ".gba", ".sfc", ".smc") if include_gba else (".nes", ".gb", ".gbc", ".sfc", ".smc")
     for item in items:
         path = pathlib.Path(item)
         if path.is_dir():
@@ -775,7 +781,7 @@ def cmd_sd_add(k9: K9Game, args) -> None:
     import fat32
     paths = collect_roms(args.roms, include_gba=True)
     if not paths:
-        raise K9Error("no .nes/.gb/.gbc/.gba files found")
+        raise K9Error("no .nes/.gb/.gbc/.gba/.sfc/.smc files found")
     # Validate the complete batch before the first card write. Never silently
     # flatten two different source paths to the same destination filename.
     names = set()
@@ -783,7 +789,7 @@ def cmd_sd_add(k9: K9Game, args) -> None:
         if path.name.casefold() in names:
             raise K9Error(f"duplicate destination filename: {path.name}")
         names.add(path.name.casefold())
-        if path.suffix.lower() not in (".nes", ".gb", ".gbc", ".gba"):
+        if path.suffix.lower() not in (".nes", ".gb", ".gbc", ".gba", ".sfc", ".smc"):
             raise K9Error(f"{path.name}: unsupported file extension")
         if path.suffix.lower()=='.gba':
             import gba
@@ -844,8 +850,8 @@ def cmd_sd_delete(k9: K9Game, args) -> None:
         for name in names:
             if pathlib.PureWindowsPath(name).name != name or pathlib.PurePosixPath(name).name != name:
                 raise K9Error("provide a filename in /rom, not a path")
-            if pathlib.Path(name).suffix.lower() not in (".nes", ".gb", ".gbc", ".gba"):
-                raise K9Error("only .nes/.gb/.gbc/.gba files may be deleted")
+            if pathlib.Path(name).suffix.lower() not in (".nes", ".gb", ".gbc", ".gba", ".sfc", ".smc"):
+                raise K9Error("only .nes/.gb/.gbc/.gba/.sfc/.smc files may be deleted")
             entry = vol.lookup(name, directory)
             if entry is None:
                 raise K9Error(f"{name}: not found")
@@ -875,7 +881,7 @@ def cmd_list(k9: K9Game, args) -> None:
     if body[44] & 2:
         vol, directory = native_volume(k9)
         entries = [e for e in vol.entries(directory) if not e.is_dir and
-                   not e.slot.entry[11] & 0x06 and pathlib.Path(e.name).suffix.lower() in (".nes", ".gb", ".gbc") and e.size >= 16]
+                   not e.slot.entry[11] & 0x06 and pathlib.Path(e.name).suffix.lower() in (".nes", ".gb", ".gbc", ".sfc", ".smc") and e.size >= 16]
         for index, entry in enumerate(entries[:512]):
             print(f"{index:5d}  {entry.name:<48}  {entry.size:8d} B  cluster {entry.cluster}")
         if len(entries) > 512:
@@ -928,7 +934,13 @@ def cmd_screenshot(k9: K9Game, args) -> None:
     status = k9.status()
     fb = b"".join(k9.fb_lines(y, 4) for y in range(0, 240, 4))
     text = k9.text_ram()
-    img = compose_screenshot(fb, text, status.menu_on)
+    if status.mapper_flags >> 32 == 0x534e4553 and not status.menu_on:
+        from PIL import Image
+        pixels = bytes(c for v in fb[:256*224] for c in ((v>>4)*85, ((v>>2)&3)*85, (v&3)*85))
+        game = Image.frombytes('RGB', (256,224), pixels).resize((768,672), Image.Resampling.NEAREST)
+        img = Image.new('RGB', (1280,720)); img.paste(game, (256,24))
+    else:
+        img = compose_screenshot(fb, text, status.menu_on)
     img.save(args.output)
     print(f"saved {args.output} (menu {'on' if status.menu_on else 'off'}, "
           f"state {STATE_NAMES.get(status.state, status.state)})")
@@ -1064,7 +1076,7 @@ def main(argv: list[str] | None = None) -> int:
         import k9gui
         k9gui.main()
     sub.add_parser("gui", help="open the integrated desktop ROM manager and keyboard pad").set_defaults(func=gui, offline=True)
-    p = sub.add_parser("sd-write", aliases=["sd-add"], help="copy original .nes/.gb/.gbc/.gba files into /rom (keeps other games)")
+    p = sub.add_parser("sd-write", aliases=["sd-add"], help="copy original .nes/.gb/.gbc/.gba/.sfc/.smc files into /rom (keeps other games)")
     p.add_argument("roms", nargs="+", help="ROM files or directories (recursive, flattened into /rom)")
     p.add_argument("--replace", action="store_true", help="replace same-name files; default refuses overwriting")
     p.add_argument("--legacy", action="store_true", help="write the old K9NES.LIB instead of original files")

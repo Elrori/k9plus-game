@@ -89,9 +89,13 @@ def native_start(board, filename, timeout=180):
     board.send(k.CMD_MENU, 1)
     board.lib_reload()
     volume, directory = k.native_volume(board)
+    _, raw = board.request(k.CMD_PING)
     entries = [e for e in volume.entries(directory) if not e.is_dir and
                not e.slot.entry[11] & 6 and e.size >= 16 and
-               Path(e.name).suffix.lower() in ('.nes', '.gb', '.gbc', '.gba')][:512]
+               Path(e.name).suffix.lower() in (('.nes', '.gb', '.gbc', '.gba', '.sfc', '.smc') if raw[44]&4 else ('.nes', '.gb', '.gbc', '.gba'))]
+    if raw[44]&4:
+        entries.sort(key=lambda e: Path(e.name).suffix.lower() in ('.sfc', '.smc'))
+    entries=entries[:512]
     index = next((i for i, entry in enumerate(entries) if entry.name.casefold() == filename.casefold()), None)
     if index is None:
         raise k.K9Error('ROM not found in the first 512 menu entries')

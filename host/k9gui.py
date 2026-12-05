@@ -83,7 +83,9 @@ class BoardWorker(threading.Thread):
             vol, directory = k.native_volume(self.board)
             entries = [e for e in vol.entries(directory) if not e.is_dir and
                        not e.slot.entry[11] & 6 and e.size >= 16 and
-                       pathlib.Path(e.name).suffix.lower() in ((".nes", ".gb", ".gbc", ".gba") if self.native_gba else (".nes", ".gb", ".gbc"))]
+                       pathlib.Path(e.name).suffix.lower() in (((".nes", ".gb", ".gbc", ".gba", ".sfc", ".smc") if raw[44]&4 else (".nes", ".gb", ".gbc", ".gba")) if self.native_gba else (".nes", ".gb", ".gbc"))]
+            if raw[44]&4:
+                entries.sort(key=lambda e: pathlib.Path(e.name).suffix.lower() in (".sfc", ".smc"))
             for index, entry in enumerate(entries[:512]):
                 games.append((index, entry.name, pathlib.Path(entry.name).suffix[1:].upper(), entry.size))
             gba_entries=[] if self.native_gba else [e for e in vol.entries(directory) if not e.is_dir and e.name.lower().endswith('.gba')]
@@ -313,7 +315,7 @@ class K9App:
         self.pad_enabled = tk.BooleanVar(value=True)
         self.info = tk.StringVar(value="尚未连接 · 请确认板卡已上电、ESP32 USB 已连接")
         self.task = tk.StringVar(value="就绪")
-        self.mode = tk.StringVar(value="将 .nes / .gb / .gbc / .gba 原始文件放进 FAT32 卡的 rom 文件夹即可")
+        self.mode = tk.StringVar(value="将 .nes / .gb / .gbc / .gba / .sfc / .smc 原始文件放进 FAT32 卡的 rom 文件夹即可")
         self.pad_label = tk.StringVar(value="点击手柄区域，启用键盘输入")
         self._build()
         self.gba_button = self._button(self.pad.master, "GBA · 加载本地游戏（JTAG 固件）", self.load_gba)
@@ -471,14 +473,14 @@ class K9App:
         row = ttk.Frame(panel); row.pack(fill="x")
         ttk.Entry(row, textvariable=path).pack(side="left", fill="x", expand=True)
         def browse():
-            selected = filedialog.askopenfilename(parent=dialog, title="选择 FPGA 固件或三核发布清单",
+            selected = filedialog.askopenfilename(parent=dialog, title="选择 FPGA 固件或发布清单",
                 filetypes=[("FPGA 固件 / 发布清单", "*.bit *.bin *.json"), ("BIT", "*.bit"), ("BIN", "*.bin"), ("发布清单", "*.json")])
             if selected: path.set(selected)
         ttk.Button(row, text="选择文件…", command=browse).pack(side="right", padx=(8, 0))
         row = ttk.Frame(panel); row.pack(fill="x", pady=12)
         ttk.Label(row, text="单文件写入槽：").pack(side="left")
-        ttk.Combobox(row, textvariable=slot, values=("NES", "GB / GBC", "GBA"), state="readonly", width=16).pack(side="left")
-        ttk.Label(panel, text="BIT / BIN：仅更新所选核心。JSON 发布清单：更新三核。\n程序会检查型号、范围及文件完整性，备份原槽并在写后回读。\n使用与所选核心匹配的 K9+ SPI 固件；单文件完成后重新启动生效。",
+        ttk.Combobox(row, textvariable=slot, values=("NES", "GB / GBC", "GBA", "SNES"), state="readonly", width=16).pack(side="left")
+        ttk.Label(panel, text="BIT / BIN：仅更新所选核心。JSON 发布清单：更新清单中的核心。\n程序会检查型号、范围及文件完整性，备份原槽并在写后回读。\n使用与所选核心匹配的 K9+ SPI 固件；单文件完成后重新启动生效。",
                   justify="left", wraplength=650).pack(anchor="w", pady=10)
         ttk.Label(panel, text="先在游戏中保存，再返回板上菜单。烧录期间请勿断电或拔线。\n备份保存到当前用户的 LocalAppData / K9GameCenter / firmware_backups。",
                   justify="left", foreground="#80510b", wraplength=650).pack(anchor="w", pady=8)
@@ -491,7 +493,7 @@ class K9App:
                     data['kind'] = 'release'
                     summary = release['name'] + "\n" + "\n".join(f"{n.upper()}  {v['build']}" for n, v in images.items())
                 else:
-                    name = {"NES": "nes", "GB / GBC": "gb", "GBA": "gba"}[slot.get()]
+                    name = {"NES": "nes", "GB / GBC": "gb", "GBA": "gba", "SNES": "snes"}[slot.get()]
                     image = firmware.load_image(selected, name)
                     data.update(kind='file', slot=name, sha=image['source_sha256'])
                     summary = f"{selected.name}\n{slot.get()} 槽 · {len(image['bin_data']) / 1048576:.2f} MiB\nSHA256 {image['source_sha256'][:16]}…"
@@ -529,7 +531,7 @@ class K9App:
     def import_files(self):
         if self.gba_mode and not self.native_gba:
             self.load_gba(); return
-        paths = filedialog.askopenfilenames(parent=self.root, title="选择游戏文件", filetypes=[("游戏 ROM", "*.nes *.gb *.gbc *.gba"), ("所有文件", "*.*")])
+        paths = filedialog.askopenfilenames(parent=self.root, title="选择游戏文件", filetypes=[("游戏 ROM", "*.nes *.gb *.gbc *.gba *.sfc *.smc"), ("所有文件", "*.*")])
         if paths:
             self._upload(list(paths))
 

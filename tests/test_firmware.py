@@ -42,7 +42,7 @@ class FakeBoard:
         if cmd == k.CMD_FL_UNPROT:
             return 0, b''
         if cmd == k.CMD_REBOOT:
-            self.build = {'gb': 2, 'gba': 3, 'nes': 1}[next(n for n, a in k.SLOTS.items() if a == arg0)]
+            self.build = {'gb': 2, 'gba': 3, 'nes': 1, 'snes': 4}[next(n for n, a in k.SLOTS.items() if a == arg0)]
             return 0, b''
         base = next(a for a in k.SLOTS.values() if a <= arg0 < a + 0x30000)
         offset = arg0 - base
@@ -158,8 +158,13 @@ class FirmwareTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'slot'):
             self.release()
 
-    def test_incomplete_release(self):
+    def test_legacy_three_core_release(self):
         self.images.pop(); self.save_manifest()
+        _, images = self.release()
+        self.assertEqual(set(images), {'nes', 'gb', 'gba'})
+
+    def test_incomplete_release(self):
+        self.images.pop(0); self.save_manifest()
         with self.assertRaisesRegex(ValueError, 'must contain'):
             self.release()
 
@@ -206,10 +211,10 @@ class FirmwareTests(unittest.TestCase):
             out = f.deploy(board, manifest=self.manifest, output=self.root / 'run', log=lambda s: None)
         report = json.loads((out / 'report.json').read_text())
         self.assertTrue(report['completed']); self.assertTrue(report['sd_unchanged'])
-        self.assertEqual([r['slot'] for r in report['boots']], ['gb', 'gba', 'nes'])
-        self.assertEqual(len(report['backups']), 3)
+        self.assertEqual([r['slot'] for r in report['boots']], ['gb', 'gba', 'snes', 'nes'])
+        self.assertEqual(len(report['backups']), 4)
         first_erase = next(i for i, c in enumerate(board.commands) if c[0] == k.CMD_FL_ERASE)
-        self.assertGreaterEqual(sum(c[0] == k.CMD_FL_READ for c in board.commands[:first_erase]), 6 * 0x30000 // 512)
+        self.assertGreaterEqual(sum(c[0] == k.CMD_FL_READ for c in board.commands[:first_erase]), 8 * 0x30000 // 512)
         self.assertEqual(board.build, 1)
 
     def test_program_error_preserves_backups_stops_later_slots(self):
@@ -218,7 +223,7 @@ class FirmwareTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'program failed'):
                 f.deploy(board, manifest=self.manifest, output=self.root / 'failed', log=lambda s: None)
         report = json.loads((self.root / 'failed/report.json').read_text())
-        self.assertFalse(report['completed']); self.assertEqual(len(report['backups']), 3)
+        self.assertFalse(report['completed']); self.assertEqual(len(report['backups']), 4)
         self.assertTrue(all(c[1] >= k.SLOTS['gb'] and c[1] < k.SLOTS['gba'] for c in board.commands if c[0] == k.CMD_FL_ERASE))
         self.assertFalse(any(c[0] == k.CMD_REBOOT for c in board.commands))
 

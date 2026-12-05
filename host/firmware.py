@@ -60,7 +60,7 @@ def load_release(manifest=MANIFEST, root=None):
         if bit[bit.index(SYNC):] != data[data.index(SYNC):]:
             raise ValueError(f'{name} BIN is a stale/different BIT export')
         images[name] = dict(item, **paths, erased_bytes=erased)
-    if set(images) != set(k.SLOTS):
+    if not {'nes', 'gb', 'gba'}.issubset(images):
         raise ValueError('Release must contain NES, GB/GBC and GBA')
     return record, images
 
@@ -73,7 +73,7 @@ def load_image(path, slot):
     """Load a user-selected XC7A50T BIT/BIN for one explicitly selected slot."""
     path = Path(path).resolve()
     if slot not in k.SLOTS or path.suffix.lower() not in ('.bit', '.bin'):
-        raise ValueError('请选择 NES、GB/GBC 或 GBA 槽，以及 .bit/.bin 文件')
+        raise ValueError('请选择 NES、GB/GBC、GBA 或 SNES 槽，以及 .bit/.bin 文件')
     raw = path.read_bytes(); data = raw
     if path.suffix.lower() == '.bit':
         try:
@@ -344,7 +344,8 @@ def deploy(board, bootstrap=False, vivado=DEFAULT_VIVADO, progress=lambda *a: No
         report['sd_before'] = baseline
         journal()
         originals = {}
-        for name, address in k.SLOTS.items():
+        for name in images:
+            address = k.SLOTS[name]
             emit(f'{name}：完整4MiB双读备份')
             raw = read_flash(board, address, SLOT_BYTES, progress, f'{name} 备份')
             path = out / f'{name}_before.bin'
@@ -356,20 +357,20 @@ def deploy(board, bootstrap=False, vivado=DEFAULT_VIVADO, progress=lambda *a: No
             report['backups'].append(dict(slot=name, address=address, size=len(raw), sha256=sha(raw), path=path.name))
             journal()
         emit('全部备份完成；依次写 GB/GBC、GBA、NES（启动槽最后写）')
-        for name in ('gb', 'gba', 'nes'):
+        for name in (n for n in ('gb', 'gba', 'snes', 'nes') if n in images):
             require_safe_menu(board)
             if flash_id(board) != report['flash_id']:
                 raise RuntimeError('Flash identity changed during deployment')
             result = write_slot(board, images[name], originals[name], progress)
             report['slots'].append(result); journal()
             emit(f'{name}：' + ('写入/读回/尾部保护通过' if result['changed'] else '镜像相同，跳过擦写；全槽校验通过'))
-        for name in ('gb', 'gba', 'nes'):
+        for name in (n for n in ('gb', 'gba', 'snes', 'nes') if n in images):
             emit(f'{name}：从Flash启动并核对版本')
             report['boots'].append(boot_slot(board, name, images[name]['build'])); journal()
         if comparable_sd(sd_snapshot(board)) != comparable_sd(baseline):
             raise RuntimeError('SD目录/存档改变；备份保留，请检查报告')
         report.update(completed=True, sd_unchanged=True)
-        journal(); emit('固化完成：三槽校验/Flash启动通过，已回NES菜单；未做物理断电测试')
+        journal(); emit('固化完成：所选槽校验/Flash启动通过，已回NES菜单；未做物理断电测试')
         return out
     except Exception as exc:
         report['error'] = str(exc); journal()

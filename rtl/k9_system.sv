@@ -18,6 +18,7 @@ module k9_system #(
     parameter logic [23:0] SLOT_GB = 24'h40_0000,     // flash address of the GB/GBC core
     parameter logic [23:0] SLOT_NES = 24'h00_0000,
     parameter logic [23:0] SLOT_GBA = 24'h80_0000,
+    parameter logic [23:0] SLOT_SNES = 24'hc0_0000,
     parameter int          MAX_ROM_BYTES = 1_200_000
 ) (
     input  wire        clk,
@@ -112,7 +113,7 @@ module k9_system #(
 
     output logic [1:0] led,
     // Optional native loader takeover (unused by the NES and GB shells).
-    output wire ext_load_req, input wire ext_load_done,ext_load_error,
+    output wire ext_native,output wire ext_load_req, input wire ext_load_done,ext_load_error,
     output wire [31:0] ext_rom_cluster,ext_rom_size,ext_fat_lba,ext_fat_size,
     output wire [31:0] ext_data_lba,ext_data_end,ext_rom_dir,ext_last_cluster,
     output wire [7:0] ext_spc,ext_nfats,
@@ -251,7 +252,7 @@ module k9_system #(
     state_t state = ST_BOOT;
     state_t sr_ret, p_ret, r_ret, rp_ret;
     logic ext_guarded=0;
-    assign ext_flush_req=CORE_TYPE==4&&(state==ST_EXT_FLUSH||state==ST_EXT_GUARD);
+    assign ext_flush_req=CORE_TYPE>=4&&(state==ST_EXT_FLUSH||state==ST_EXT_GUARD);
 
     logic [23:0] timer;
     logic [15:0] cnt;               // generic loop counter
@@ -335,7 +336,8 @@ module k9_system #(
     logic native_lfn_valid;
     logic [31:0] native_entry_cl, native_entry_size;
     logic [7:0] native_kind;
-    generate if(CORE_TYPE==4)begin:native_name_ram
+    logic native_snes_pass; // Append SNES after legacy entries, preserving old-core boot indices.
+    generate if(CORE_TYPE>=4)begin:native_name_ram
         logic name_we;logic [5:0]name_wa;logic [7:0]name_wd;
         always_comb begin
             name_we=0;name_wa=native_name_i;name_wd=0;
@@ -477,6 +479,7 @@ module k9_system #(
     assign joy2 = menu_on ? 12'd0 : joy_all2;
     assign nes_run = game_valid && !hold_nes && !mem_active;
     assign ext_load_req = CORE_TYPE == 4 && state == ST_EXT_LOAD;
+    assign ext_native=native_mode;
     assign ext_rom_cluster=rom_lba; assign ext_rom_size=rom_size;
     assign ext_fat_lba=native_fat_lba; assign ext_fat_size=fat_size;
     assign ext_data_lba=fat_data_lba; assign ext_data_end=part_lba+native_total;
@@ -523,7 +526,7 @@ module k9_system #(
             39: status_byte = {4'd0, keys};
             40: status_byte = lib_base[7:0];    41: status_byte = lib_base[15:8];
             42: status_byte = lib_base[23:16];  43: status_byte = lib_base[31:24];
-            44: status_byte = {6'd0, native_mode, lib_in_file};
+            44: status_byte = {5'd0, 1'b1, native_mode, lib_in_file};
             45: status_byte = {4'd0, settings_on, scanlines, aspect};
             46: status_byte = 8'h47;
             47: status_byte = 8'h34;
@@ -995,7 +998,7 @@ module k9_system #(
                         native_entry[native_byte] <= sb_rd;
                         // One byte arrives at a time already. Avoid chaining
                         // eleven dependent rotate/adds into the menu FSM.
-                        if(CORE_TYPE==4&&native_byte<11)
+                        if(CORE_TYPE>=4&&native_byte<11)
                             native_short_sum<={native_short_sum[0],native_short_sum[7:1]}+sb_rd;
                         if (native_byte == 31) state <= N_PARSE;
                         else begin
@@ -1011,13 +1014,16 @@ module k9_system #(
                     cluster = {4'd0, native_entry[21][3:0], native_entry[20], native_entry[27], native_entry[26]};
                     size = {native_entry[31], native_entry[30], native_entry[29], native_entry[28]};
                     kind = 0;
-                    checksum = CORE_TYPE==4?native_short_sum:native_checksum();
+                    checksum = CORE_TYPE>=4?native_short_sum:native_checksum();
                     if (upper(native_entry[8]) == "N" && upper(native_entry[9]) == "E" && upper(native_entry[10]) == "S") kind = 1;
                     if (upper(native_entry[8]) == "G" && upper(native_entry[9]) == "B") begin
                         if (native_entry[10] == " ") kind = 2;
                         if (upper(native_entry[10]) == "C") kind = 3;
                         if (upper(native_entry[10]) == "A") kind = 4;
                     end
+                    if (upper(native_entry[8]) == "S" &&
+                        ((upper(native_entry[9]) == "F" && upper(native_entry[10]) == "C") ||
+                         (upper(native_entry[9]) == "M" && upper(native_entry[10]) == "C"))) kind = 5;
                     state <= N_NEXT;
                     if (native_root && !native_have_slot &&
                         (native_entry[0] == 0 || native_entry[0] == 8'he5)) begin
@@ -1034,12 +1040,12 @@ module k9_system #(
                             (native_entry[0][6] || (native_lfn_valid &&
                              ordinal == native_lfn_next && native_entry[13] == native_lfn_sum))) begin
                             if (native_entry[0][6]) begin
-                                if(CORE_TYPE!=4)for (int i = 0; i < 48; i++) native_name[i] <= 0;
+                                if(CORE_TYPE<4)for (int i = 0; i < 48; i++) native_name[i] <= 0;
                                 native_lfn_sum <= native_entry[13];
                             end
                             native_lfn_valid <= 1;
                             native_lfn_next <= 5'(ordinal - 1);
-                            if(CORE_TYPE==4)begin
+                            if(CORE_TYPE>=4)begin
                                 native_name_i<=0;native_name_base<=(ordinal-1)*13;
                                 native_name_ret<=N_NAME_LFN;
                                 state<=native_entry[0][6]?N_NAME_CLEAR:N_NAME_LFN;
@@ -1063,16 +1069,17 @@ module k9_system #(
                             if ((native_entry[11] & 8'h19) == 0 && size >= 512 &&
                                 {native_entry[0], native_entry[1], native_entry[2], native_entry[3], native_entry[4], native_entry[5], native_entry[6], native_entry[7], native_entry[8], native_entry[9], native_entry[10]} == "K9BOOT  REQ") native_boot_cl <= cluster;
                         end else if ((native_entry[11] & 8'h1e) == 0 && kind != 0 &&
-                                     size >= 16 && cluster >= 2 && cluster <= native_last_cl && game_count < NATIVE_MAX) begin
+                                     size >= 16 && cluster >= 2 && cluster <= native_last_cl && game_count < NATIVE_MAX &&
+                                     ((kind == 5) == native_snes_pass)) begin
                             native_entry_cl <= cluster; native_entry_size <= size; native_kind <= kind;
                             if (!(native_lfn_valid && native_lfn_next == 0 && native_lfn_sum == checksum)) begin
-                                if(CORE_TYPE!=4)begin
+                                if(CORE_TYPE<4)begin
                                     for (int i = 0; i < 48; i++) native_name[i] <= 0;
                                     for (int i = 0; i < 8; i++) native_name[i] <= native_entry[i] == " " ? 0 : native_entry[i];
                                 end
                             end
                             cnt <= 0;
-                            if(CORE_TYPE==4&&!(native_lfn_valid&&native_lfn_next==0&&native_lfn_sum==checksum))begin
+                            if(CORE_TYPE>=4&&!(native_lfn_valid&&native_lfn_next==0&&native_lfn_sum==checksum))begin
                                 native_name_i<=0;native_name_ret<=N_NAME_SHORT;state<=N_NAME_CLEAR;
                             end else state <= N_STORE;
                         end
@@ -1120,6 +1127,7 @@ module k9_system #(
                     if (native_root) begin
                         if (native_rom_cl >= 2 && native_rom_cl <= native_last_cl) begin
                             native_mode <= 1; native_root <= 0; lib_valid <= 1; game_count <= 0;
+                            native_snes_pass <= 0;
                             native_dir_cl <= native_rom_cl; native_hops <= 0;
                             boot_lba <= native_boot_cl >= 2 && native_boot_cl <= native_last_cl ? native_lba(native_boot_cl) : 0;
                             check_boot <= native_boot_cl >= 2 && native_boot_cl <= native_last_cl && !lib_reply;
@@ -1129,6 +1137,10 @@ module k9_system #(
                             sr_lba <= native_lba(native_legacy_cl); sr_ret <= ST_LIB_HDR;
                             cnt <= 0; wait_cnt <= 0; state <= SR_ISSUE;
                         end else state <= ST_LIB_PAGES;
+                    end else if (!native_snes_pass && game_count < NATIVE_MAX) begin
+                        native_snes_pass <= 1;
+                        native_dir_cl <= native_rom_cl; native_hops <= 0;
+                        state <= N_BEGIN;
                     end else state <= ST_LIB_PAGES;
                 end
                 N_FAT: begin
@@ -1233,7 +1245,7 @@ module k9_system #(
                     pk_len <= 0;
                     if (!rx_empty) begin
                         state <= ST_RX;
-                    end else if (CORE_TYPE==4 && ext_busy) begin
+                    end else if (CORE_TYPE>=4 && ext_busy) begin
                         // Persistence owns the SD until its verified commit.
                     end else if (menu_on && settings_on) begin
                         // settings page: item 0 aspect, item 1 scanlines
@@ -1389,15 +1401,16 @@ module k9_system #(
                     if (hdr[0] != "K" || hdr[1] != "9" || hdr[2] != "G") begin
                         rx_bad_cnt <= rx_bad_cnt + 1'b1;
                         state <= ST_IDLE;
-                    end else if(CORE_TYPE==4 && ext_running && !ext_guarded &&
+                    end else if(CORE_TYPE>=4 && ext_running && !ext_guarded &&
                       (cmd==CMD_SD_INIT||cmd==CMD_SD_READ||cmd==CMD_SD_WRITE||cmd==CMD_LIB_RELOAD||
                        cmd==CMD_SELECT||cmd==CMD_RESET||cmd==CMD_REBOOT||cmd==CMD_FL_ID||
-                       cmd==CMD_FL_ERASE||cmd==CMD_FL_PROG||cmd==CMD_FL_READ||cmd==CMD_FL_UNPROT))begin
+                       cmd==CMD_FL_ERASE||cmd==CMD_FL_PROG||cmd==CMD_FL_READ||cmd==CMD_FL_UNPROT||
+                       (CORE_TYPE==5&&(cmd==CMD_LOAD_BEGIN||cmd==CMD_MEM_READ||cmd==CMD_BIST))))begin
                         menu_on<=1;state<=ST_EXT_GUARD;
                     end else if(CORE_TYPE==4 && (cmd==8'h70 || cmd==8'h20 || cmd==8'h21 || cmd==8'h22 ||
                                 cmd==8'h73 || cmd==8'h74 || cmd==8'h75 || cmd==8'h76 || cmd==8'h77 || cmd==8'h40 || cmd==8'h52))begin
                         state<=ST_EXT_COMMAND;
-                    end else if(CORE_TYPE==4 && ext_busy && cmd!=CMD_PING && cmd!=CMD_PAD && cmd!=CMD_MENU)begin
+                    end else if(CORE_TYPE>=4 && ext_busy && cmd!=CMD_PING && cmd!=CMD_PAD && cmd!=CMD_MENU)begin
                         reply(8'd2,5'd0,SRC_NONE,11'd0,ST_IDLE);
                     end else begin
                         ext_guarded<=0;
@@ -1664,7 +1677,7 @@ module k9_system #(
                 ST_GAME: begin
                     p_row <= 25; p_col <= 0; p_msg <= MSG_LOADING;
                     menu_on<=1;
-                    p_ret <= CORE_TYPE==4 ? ST_EXT_FLUSH : ST_GAME_ENTRY;
+                    p_ret <= CORE_TYPE>=4 ? ST_EXT_FLUSH : ST_GAME_ENTRY;
                     state <= P_MSG;
                 end
                 ST_EXT_GUARD:begin
@@ -1769,9 +1782,9 @@ module k9_system #(
                     end
                 end
                 ST_GAME_FINISH: begin
-                    timer <= timer + 1'b1;
-                    if (timer == 64) begin
-                        if (loader_done && !loader_fail) begin
+                    if(timer!=64)timer <= timer + 1'b1;
+                    if (timer == 64 && !(CORE_TYPE==5 && ext_busy)) begin
+                        if (loader_done && !loader_fail && !(CORE_TYPE==5 && ext_failed)) begin
                             game_valid <= 1;
                             cur_game <= sel_game;
                             menu_on <= 0;
@@ -1993,8 +2006,8 @@ module k9_system #(
                 // boot request on the SD card, then warm boot into the core.
                 // ------------------------------------------------------
                 ST_XCORE: begin
-                    xcore_slot <= game_type == 8'd4 ? SLOT_GBA : game_type == 8'd1 ? SLOT_NES : SLOT_GB;
-                    fl_op <= 3'd1; fl_addr <= game_type == 8'd4 ? SLOT_GBA : game_type == 8'd1 ? SLOT_NES : SLOT_GB; fl_len <= 10'd128;
+                    xcore_slot <= game_type == 8'd5 ? SLOT_SNES : game_type == 8'd4 ? SLOT_GBA : game_type == 8'd1 ? SLOT_NES : SLOT_GB;
+                    fl_op <= 3'd1; fl_addr <= game_type == 8'd5 ? SLOT_SNES : game_type == 8'd4 ? SLOT_GBA : game_type == 8'd1 ? SLOT_NES : SLOT_GB; fl_len <= 10'd128;
                     fl_to_sec <= 1; sr_idx <= 0; cache_valid <= 0;
                     fl_ret <= ST_XCORE_SCAN;
                     cnt <= 0; wait_cnt <= 0; sync_sh <= 0;
@@ -2257,11 +2270,11 @@ module k9_system #(
                             // number, right aligned at column 4
                             p_col <= 4;
                             p_first <= 1;
-                            if(CORE_TYPE==4)bcd_input<=p_idx+1'b1;
+                            if(CORE_TYPE>=4)bcd_input<=p_idx+1'b1;
                             else p_bcd <= bcd5(p_idx + 1'b1);
                             p_digits <= 4;
                             p_zero <= 1;
-                            state <= CORE_TYPE==4?P_BCD:P_NUM;
+                            state <= CORE_TYPE>=4?P_BCD:P_NUM;
                         end else begin
                             p_col <= p_col + 1'b1;
                             state <= P_ENTRY_NAME;
@@ -2326,24 +2339,24 @@ module k9_system #(
                         4: begin p_row <= 27; p_msg <= MSG_FOOTER; state <= P_MSG; end
                         5: begin
                             p_row <= 27; p_col <= 8; p_first <= 1;
-                            if(CORE_TYPE==4)bcd_input<=page_index+1'b1;
+                            if(CORE_TYPE>=4)bcd_input<=page_index+1'b1;
                             else p_bcd <= bcd5(page_index + 1'b1);
                             p_digits <= 3; p_zero <= 0;
-                            state <= CORE_TYPE==4?P_BCD:P_NUM;
+                            state <= CORE_TYPE>=4?P_BCD:P_NUM;
                         end
                         6: begin
                             p_row <= 27; p_col <= 12; p_first <= 1;
-                            if(CORE_TYPE==4)bcd_input<=page_total;
+                            if(CORE_TYPE>=4)bcd_input<=page_total;
                             else p_bcd <= bcd5(page_total);
                             p_digits <= 3; p_zero <= 0;
-                            state <= CORE_TYPE==4?P_BCD:P_NUM;
+                            state <= CORE_TYPE>=4?P_BCD:P_NUM;
                         end
                         7: begin
                             p_row <= 27; p_col <= 27; p_first <= 1;
-                            if(CORE_TYPE==4)bcd_input<=game_count;
+                            if(CORE_TYPE>=4)bcd_input<=game_count;
                             else p_bcd <= bcd5(game_count);
                             p_digits <= 5; p_zero <= 0;
-                            state <= CORE_TYPE==4?P_BCD:P_NUM;
+                            state <= CORE_TYPE>=4?P_BCD:P_NUM;
                         end
                         8: begin p_row <= 28; p_msg <= MSG_HELP1; state <= P_MSG; end
                         9: begin p_row <= 29; p_msg <= MSG_HELP2; state <= P_MSG; end
