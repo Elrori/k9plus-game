@@ -64,6 +64,25 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(b.sd_read_blocks([9, 2, 4]),
                          [bytes([v]) * 512 for v in [9, 2, 4]])
         self.assertEqual(len(b.sock.sent), 4)
+        self.assertEqual(b.sock.sent[0], b.sock.sent[-1])
+
+    def test_missing_oldest_read_bounds_replay_distance(self):
+        b = board(drop=True)
+        b.sd_read_blocks(list(range(24)))
+        first = b.sock.sent[0]
+        retry = b.sock.sent.index(first, 1)
+        self.assertEqual(retry, 4)
+        self.assertEqual(len(b.sock.sent), 25)
+
+    def test_missing_oldest_write_bounds_replay_distance(self):
+        b = board(drop=True)
+        # Model expiry only when the transport has drained all later replies.
+        with patch('k9game.time.monotonic', side_effect=lambda: next(ticks) * .01):
+            ticks = iter(range(1000))
+            b.sd_write_blocks([(i, bytes([i]) * 512) for i in range(24)])
+        first = b.sock.sent[0]
+        self.assertEqual(b.sock.sent.index(first, 1), 4)
+        self.assertEqual(len(b.sock.sent), 25)
 
     def test_serial_write_retry_reuses_identical_request(self):
         b = board(drop=True)

@@ -1,3 +1,12 @@
+2026-12-05 最新：ESP 2.3.0横屏圆摇杆已下载，独立Windows游戏中心可选BIT/BIN固化。
+发布build/game_center/K9GameCenter-Windows.zip，后续见HANDOFF首节。
+
+2026-12-05 当前进展：USB SD 提速已完成，用户接受当前写速；ESP 2.2.0 已下载。
+长测写201/read272 KiB/s；修复COM重配丢帧，GUI校验流水化，FPGA资源/节拍不变。
+双人输入改为网页与BLE统一分配P1/P2，USB调试不占位；用户实测魂斗罗网页+BLE独立控制通过。
+待实体验收：两网页及两只BLE的完整游戏/重连。详见 docs/USB_SPEED_20261205.md。
+以下为历史讨论与计划，不能当作当前工程能力结论。
+
 git@github.com:Elrori/k9plus-game.git 这是我的FPGA（8M SDRAM+SDCARD）模拟NES/GB/GBC项目现在差个GBA，你帮我分析下GBA可行性，是否值得挑战
 
 结论：可以做，GBATang 的逻辑和片上 BRAM 都装得下 XC7A50T，SDRAM 带宽也够。真正的硬限制是 8MB SDRAM 装不下 16MB 和 32MB 的卡带。如果你接受"能玩约 4MB 的游戏和大部分 8MB 的游戏，宝可梦、缩小帽这类 16MB 大作玩不了"，那值得做。如果做 GBA 主要是想玩这些大作，这块板子不合适。

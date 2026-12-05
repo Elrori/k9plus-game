@@ -1,5 +1,5 @@
 {
-  "name": "K9 SPI gateway spi_gateway_20261205_v1",
+  "name": "K9 SPI gateway spi_gateway_20261205_v3",
   "board": "K9+ XC7A50T-FGG484 + XI050CD",
   "flash_jedec": "c22018",
   "images": [
@@ -7,27 +7,27 @@
       "slot": "nes",
       "address": 0,
       "build": "6b13796c",
-      "bit": "build/releases/spi_gateway_20261205_v1/nes/k9nes.bit",
+      "bit": "build/releases/spi_gateway_20261205_v3/nes/k9nes.bit",
       "bit_sha256": "c5a0d8d7f4ac892a6d53f45b5f762cf5a5666bbf24945a5319b8dd9f5bef3549",
-      "bin": "build/releases/spi_gateway_20261205_v1/nes/k9nes.bin",
+      "bin": "build/releases/spi_gateway_20261205_v3/nes/k9nes.bin",
       "bin_sha256": "538b3271925a9f61b52096812ed7e38c35dd033da61ef30e765cc131d4c3e250"
     },
     {
       "slot": "gb",
       "address": 4194304,
       "build": "6b137d21",
-      "bit": "build/releases/spi_gateway_20261205_v1/gb/k9gb.bit",
+      "bit": "build/releases/spi_gateway_20261205_v3/gb/k9gb.bit",
       "bit_sha256": "90453ef93762e6bbfca940d61e7c1c9c7e918b6467ea77538d42bcf67e6b6716",
-      "bin": "build/releases/spi_gateway_20261205_v1/gb/k9gb.bin",
+      "bin": "build/releases/spi_gateway_20261205_v3/gb/k9gb.bin",
       "bin_sha256": "546cfc6da0c1ad1c8586ed3913b2b7e7ba7c41115e07968ccdcb5b2f59d07015"
     },
     {
       "slot": "gba",
       "address": 8388608,
       "build": "6b0ac009",
-      "bit": "build/releases/spi_gateway_20261205_v1/gba/k9gba.bit",
+      "bit": "build/releases/spi_gateway_20261205_v3/gba/k9gba.bit",
       "bit_sha256": "090ae80815685826308ddf1154adef889ae1cbbf3d7bf456da8d8b644af8c068",
-      "bin": "build/releases/spi_gateway_20261205_v1/gba/k9gba.bin",
+      "bin": "build/releases/spi_gateway_20261205_v3/gba/k9gba.bin",
       "bin_sha256": "deddb51cc3db4c6f8938a4122f941ae7c564a9e7da48e1c3d276e07a4e7af1ed"
     }
   ]

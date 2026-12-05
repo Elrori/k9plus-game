@@ -7,7 +7,7 @@
 #include <esp_netif.h>
 extern const char web_start[] asm("_binary_webpad_html_start");
 extern const char web_end[] asm("_binary_webpad_html_end");
-typedef struct {unsigned source;bool menu;} client_t;
+typedef struct {unsigned source,player;bool menu;} client_t;
 static bool slots[4];
 static esp_err_t page(httpd_req_t* r) {
     httpd_resp_set_type(r,"text/html; charset=utf-8");
@@ -15,18 +15,19 @@ static esp_err_t page(httpd_req_t* r) {
     return httpd_resp_send(r,web_start,web_end-web_start-1);
 }
 static esp_err_t status(httpd_req_t* r) {
-    char info[512];k9_gateway_status(info,sizeof(info));
+    char info[768];k9_gateway_status(info,sizeof(info));
     httpd_resp_set_type(r,"application/json");return httpd_resp_sendstr(r,info);
 }
 static void release(void* context) {
     client_t* c=context;if(!c)return;
-    k9_gateway_pad(c->source,0,0);slots[c->source-2]=false;free(c);
+    k9_gateway_leave(c->source);slots[c->source-2]=false;free(c);
 }
 static esp_err_t ws(httpd_req_t* r) {
     if(r->method==HTTP_GET) {
         for(unsigned i=0;i<4;i++)if(!slots[i]) {
             client_t* c=calloc(1,sizeof(*c));if(!c)return ESP_ERR_NO_MEM;
-            c->source=i+2;slots[i]=true;r->sess_ctx=c;r->free_ctx=release;return ESP_OK;
+            c->source=i+2;c->player=255;k9_gateway_join(c->source);
+            slots[i]=true;r->sess_ctx=c;r->free_ctx=release;return ESP_OK;
         }
         return ESP_FAIL;
     }
@@ -36,9 +37,16 @@ static esp_err_t ws(httpd_req_t* r) {
     if(frame.type!=HTTPD_WS_TYPE_BINARY || frame.len!=2)return ESP_FAIL;
     frame.payload=bytes;e=httpd_ws_recv_frame(r,&frame,sizeof(bytes));if(e!=ESP_OK)return e;
     uint16_t p=k9_u16(bytes);bool menu=(p&4096)!=0;
-    if(menu && !c->menu)k9_gateway_menu();
+    unsigned player=k9_gateway_controller(c->source,p);
+    if(player && menu && !c->menu)k9_gateway_menu();
     c->menu=menu;
-    k9_gateway_pad(c->source,p,0);return ESP_OK;
+    if(player!=c->player) {
+        char text[24];int n=snprintf(text,sizeof(text),"{\"player\":%u}",player);
+        httpd_ws_frame_t reply={.type=HTTPD_WS_TYPE_TEXT,.payload=(uint8_t*)text,.len=(size_t)n};
+        e=httpd_ws_send_frame(r,&reply);if(e!=ESP_OK)return e;
+        c->player=player;
+    }
+    return ESP_OK;
 }
 void k9_gateway_web_init(void) {
     ESP_ERROR_CHECK(esp_netif_init());ESP_ERROR_CHECK(esp_event_loop_create_default());

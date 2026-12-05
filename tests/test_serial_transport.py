@@ -5,9 +5,35 @@ import struct
 import sys
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'host'))
-from k9serial import Decoder, encode, MAX_PACKET
+from k9serial import Decoder, encode, MAX_PACKET, SerialTransport
 
 class SerialFramingTests(unittest.TestCase):
+    def test_reads_do_not_reconfigure_com_port_during_bulk_traffic(self):
+        class Port:
+            def __init__(self):
+                self.value = .05
+                self.changes = []
+                self.in_waiting = 0
+            @property
+            def timeout(self): return self.value
+            @timeout.setter
+            def timeout(self, value):
+                self.changes.append(value)
+                self.value = value
+            def read(self, size): return b''
+        transport = SerialTransport.__new__(SerialTransport)
+        transport.serial = Port()
+        transport.timeout = .3
+        transport.decoder = Decoder()
+        transport.pending = []
+        for _ in range(100): transport._read()
+        self.assertEqual(transport.serial.changes, [.02])
+        transport.setblocking(False)
+        transport._read(); transport._read()
+        transport.setblocking(True)
+        transport._read(); transport._read()
+        self.assertEqual(transport.serial.changes, [.02, 0, .02])
+
     def test_fragmentation_noise_and_concatenation(self):
         rng=random.Random(9217)
         packets=[(2,i,bytes(rng.randrange(256) for _ in range(n)))

@@ -8,11 +8,12 @@
 #include "sdkconfig.h"
 #include "k9_pad.h"
 
-// HID callbacks keep seat allocation in the BTstack thread. Gateway owns SPI.
+// Device handles stay in BTstack; gateway shares player seats with web clients.
 static struct {
     uni_hid_device_t* device;
     uint16_t buttons;
     int8_t x,y;
+    unsigned player;
 } seats[2];
 static btstack_timer_source_t heartbeat;
 static bool menu_previous;
@@ -24,8 +25,8 @@ static int seat_for(uni_hid_device_t* d) {
 }
 static void send_state(void) {
     k9_gateway_ble_mask((seats[0].device?1:0)|(seats[1].device?2:0));
-    uint16_t p1=seats[0].device?seats[0].buttons:0;
-    uint16_t p2=seats[1].device?seats[1].buttons:0;
+    uint16_t p1=seats[0].device && k9_gateway_player(0)?seats[0].buttons:0;
+    uint16_t p2=seats[1].device && k9_gateway_player(1)?seats[1].buttons:0;
     bool menu=((p1|p2)&K9_MENU)!=0;
     int64_t now=esp_timer_get_time();
     bool combo=((p1&12)==12)||((p2&12)==12);
@@ -39,7 +40,14 @@ static void send_state(void) {
     if((p2&12)==12)p2&=(uint16_t)~12;
     if(menu && !menu_previous)k9_gateway_menu();
     menu_previous=menu;
-    k9_gateway_pad(0,p1,p2);
+    for(unsigned i=0;i<2;i++)if(seats[i].device) {
+        unsigned player=k9_gateway_controller(i,i?p2:p1);
+        if(player!=seats[i].player) {
+            seats[i].player=player;
+            if(seats[i].device->report_parser.set_player_leds)
+                seats[i].device->report_parser.set_player_leds(seats[i].device,player?(1u<<(player-1)):0);
+        }
+    }
 }
 static void tick(btstack_timer_source_t* timer) {
     send_state();
@@ -70,8 +78,7 @@ static uni_error_t ready(uni_hid_device_t* d) {
     if(seat_for(d)>=0) return UNI_ERROR_SUCCESS;
     for(int i=0;i<2;i++) if(!seats[i].device) {
         seats[i].device=d; seats[i].buttons=0; seats[i].x=0; seats[i].y=0;
-        if(d->report_parser.set_player_leds) d->report_parser.set_player_leds(d,1<<i);
-        logi("K9: player %d connected\n",i+1);
+        k9_gateway_join((unsigned)i);seats[i].player=255;
         send_state(); return UNI_ERROR_SUCCESS;
     }
     return UNI_ERROR_NO_SLOTS;
@@ -88,7 +95,7 @@ static void oob_event(uni_platform_oob_event_t event,void* data) {
 }
 static void disconnected(uni_hid_device_t* d) {
     int i=seat_for(d);
-    if(i>=0) { memset(&seats[i],0,sizeof(seats[i])); send_state(); }
+    if(i>=0) { k9_gateway_leave((unsigned)i);memset(&seats[i],0,sizeof(seats[i])); send_state(); }
     uni_bt_start_scanning_and_autoconnect_unsafe();
 }
 static void controller_data(uni_hid_device_t* d,uni_controller_t* ctl) {

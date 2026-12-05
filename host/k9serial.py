@@ -107,7 +107,12 @@ class SerialTransport:
         raise OSError(f'{self.port}: K9 SPI gateway did not respond; check ESP firmware')
 
     def _read(self):
-        self.serial.timeout = .02 if self.timeout != 0 else 0
+        timeout = .02 if self.timeout != 0 else 0
+        # pyserial reconfigures the Windows COM port even for the same timeout.
+        # Doing that on every read issues CDC line-coding control transfers
+        # during bulk traffic; the C3 can mix their bytes into the RX stream.
+        if self.serial.timeout != timeout:
+            self.serial.timeout = timeout
         self.pending.extend(self.decoder.feed(self.serial.read(max(1, self.serial.in_waiting))))
 
     def sendto(self, data, target):

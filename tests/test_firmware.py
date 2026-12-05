@@ -89,6 +89,47 @@ class FirmwareTests(unittest.TestCase):
         self.assertEqual(set(images), set(k.SLOTS))
         self.assertEqual(images['gba']['erased_bytes'], 0x20000)
 
+    def test_external_manifest_is_relative_to_itself(self):
+        _, images = f.load_release(self.manifest)
+        self.assertEqual(images['nes']['bin'], (self.root/'nes.bin').resolve())
+
+    def selected_bin(self, idcode=0x0362c093):
+        data = bytes([255])*48 + f.SYNC + struct.pack('>II', 0x30018001, idcode)
+        data = data.ljust(0x10001, b'\x00')
+        path = self.root/'selected.bin'; path.write_bytes(data)
+        return path, data
+
+    def test_selected_bit_and_bin_match(self):
+        path, data = self.selected_bin()
+        bit = b'\x00\x09'+bytes(9)+b'\x00\x01'
+        for key, value in [(b'a', b'test\x00'), (b'b', b'7a50tfgg484\x00')]:
+            bit += key+struct.pack('>H', len(value))+value
+        bit += b'e'+struct.pack('>I', len(data))+data
+        other = self.root/'selected.bit'; other.write_bytes(bit)
+        self.assertEqual(f.load_image(path, 'gba')['bin_data'], f.load_image(other, 'gba')['bin_data'])
+        other.write_bytes(bit[:-1])
+        with self.assertRaises(ValueError): f.load_image(other, 'gba')
+
+    def test_selected_wrong_device_and_changed_file_refused(self):
+        path, _ = self.selected_bin(0x0362d093)
+        with self.assertRaisesRegex(ValueError, 'IDCODE'): f.load_image(path, 'nes')
+        path, _ = self.selected_bin(); image = f.load_image(path, 'nes')
+        path.write_bytes(path.read_bytes()+b'\x00'); board = FakeBoard()
+        with self.assertRaisesRegex(ValueError, '发生变化'):
+            f.deploy_file(board, path, 'nes', image['source_sha256'], output=self.root/'changed')
+        self.assertFalse(board.commands)
+
+    def test_selected_file_writes_only_selected_slot_without_reboot(self):
+        path, data = self.selected_bin(); board = FakeBoard()
+        image = f.load_image(path, 'gba')
+        with patch.object(f, 'SLOT_BYTES', 0x30000):
+            out = f.deploy_file(board, path, 'gba', image['source_sha256'], output=self.root/'single', log=lambda s: None)
+        self.assertEqual(board.slots[k.SLOTS['gba']][:len(data)], data)
+        self.assertTrue(json.loads((out/'report.json').read_text())['completed'])
+        self.assertFalse(any(c[0] == k.CMD_REBOOT for c in board.commands))
+        writes = [c[1] for c in board.commands if c[0] in (k.CMD_FL_ERASE, k.CMD_FL_PROG)]
+        self.assertTrue(all(k.SLOTS['gba'] <= a < k.SLOTS['gba']+0x30000 for a in writes))
+
     def test_bootstrap_uses_selected_release_bit(self):
         bit = self.root / 'nes.bit'
         with patch.object(f, 'run_process') as run:

@@ -31,6 +31,9 @@ class MemoryBoard:
     def sd_read(self, lba):
         return bytes(self.image[lba * 512:(lba + 1) * 512])
 
+    def sd_read_blocks(self, lbas):
+        return [self.sd_read(lba) for lba in lbas]
+
     def sd_write_blocks(self, blocks, **kwargs):
         for lba, block in blocks:
             assert lba != 0 and len(block) == 512
@@ -57,6 +60,44 @@ class MemoryBoard:
 
 
 class GbaManagerTests(unittest.TestCase):
+    def test_pipelined_verify_checks_partial_final_sector(self):
+        board = MemoryBoard()
+        data = valid_rom() + b'partial sector tail'
+        with tempfile.TemporaryDirectory() as tmp, patch.object(k, 'progress_bar', return_value=lambda *a: None):
+            path = Path(tmp) / 'partial.gba'
+            path.write_bytes(data)
+            original = board.sd_read_blocks
+            calls = []
+            def read_blocks(lbas):
+                calls.extend(lbas)
+                return original(lbas)
+            board.sd_read_blocks = read_blocks
+            k.cmd_sd_add(board, SimpleNamespace(roms=[tmp], replace=False, verify=True))
+            self.assertEqual(len(calls), 3)
+            vol = board.volume()
+            self.assertEqual(vol.read_entry(vol.lookup(path.name, vol.lookup('rom').cluster)), data)
+
+    def test_pipelined_verify_detects_corrupt_last_byte(self):
+        board = MemoryBoard()
+        data = valid_rom() + b'partial sector tail'
+        original = board.sd_read_blocks
+        reads = 0
+        def corrupt(lbas):
+            nonlocal reads
+            result = original(lbas)
+            for i, block in enumerate(result):
+                reads += 1
+                if reads == 3:
+                    bad = bytearray(block)
+                    bad[len(data) % 512 - 1] ^= 1
+                    result[i] = bytes(bad)
+            return result
+        board.sd_read_blocks = corrupt
+        with tempfile.TemporaryDirectory() as tmp, patch.object(k, 'progress_bar', return_value=lambda *a: None):
+            (Path(tmp) / 'corrupt.gba').write_bytes(data)
+            with self.assertRaisesRegex(k.K9Error, 'verification failed'):
+                k.cmd_sd_add(board, SimpleNamespace(roms=[tmp], replace=False, verify=True))
+
     def test_folder_collection_keeps_legacy_default(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

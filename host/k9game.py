@@ -295,24 +295,34 @@ class K9Game:
         if not isinstance(self.sock, SerialTransport):
             return [self.request(cmd, a, b, timeout=1) for a, b in arguments]
         results = [None] * len(arguments)
-        for first in range(0, len(arguments), window):
-            pending = {}
+        pending = {}
+        next_index = 0
+        attempts = {}
+        while next_index < len(arguments) or pending:
             packets = []
-            for i in range(first, min(first + window, len(arguments))):
+            # Keep even the oldest missing reply inside ESP replay history.
+            oldest = min(pending.values(), default=next_index)
+            while next_index < len(arguments) and next_index - oldest < window:
                 seq = self._next_seq()
-                pending[seq] = i
-                packets.append(self.packet(cmd, seq, *arguments[i]))
-            self.sock.send_many(packets)
-            while pending:
-                try:
-                    seq, code, body = self.recv_reply(cmd, set(pending), 1)
-                except TimeoutError:
-                    # Reconcile each missing immutable read with its own reply.
-                    for seq, i in list(pending.items()):
-                        results[i] = self.request(cmd, *arguments[i], timeout=1)
-                    pending.clear()
-                    break
-                results[pending.pop(seq)] = (code, body)
+                pending[seq] = next_index
+                attempts[seq] = 0
+                packets.append(self.packet(cmd, seq, *arguments[next_index]))
+                next_index += 1
+            if packets:
+                self.sock.send_many(packets)
+            try:
+                seq, code, body = self.recv_reply(cmd, set(pending), .25)
+            except TimeoutError:
+                retries = []
+                for seq, i in pending.items():
+                    if attempts[seq] >= 4:
+                        raise K9Error(f'Read command 0x{cmd:02x} timed out at {arguments[i]}')
+                    attempts[seq] += 1
+                    retries.append(self.packet(cmd, seq, *arguments[i]))
+                self.sock.send_many(retries)
+                continue
+            results[pending.pop(seq)] = (code, body)
+            del attempts[seq]
         return results
 
     def sd_read_blocks(self, lbas: list[int]) -> list[bytes]:
@@ -339,15 +349,23 @@ class K9Game:
             raise ValueError('SD writes require 512-byte sectors and window 1..4')
         pending: dict[int, tuple[int, bytes, float, int]] = {}
         queue = list(reversed(blocks))
+        serial = isinstance(self.sock, SerialTransport)
+        issued = []
         done = 0
         total = len(blocks)
         while queue or pending:
+            # Completed later requests still occupy the window until the oldest
+            # reply arrives. Otherwise a lost reply can outlive ESP's 8 entries
+            # and a same-sequence retry could execute the sector write again.
+            while issued and issued[0] not in pending:
+                issued.pop(0)
             batch = []
-            while queue and len(pending) < window:
+            while queue and (len(issued) if serial else len(pending)) < window:
                 lba, data = queue.pop()
                 if isinstance(self.sock, SerialTransport):
                     seq = self._next_seq()
                     batch.append(self.packet(CMD_SD_WRITE, seq, lba, 0, data))
+                    issued.append(seq)
                 else:
                     seq = self.send(CMD_SD_WRITE, lba, 0, data)
                 pending[seq] = (lba, data, time.monotonic(), 0)
@@ -793,11 +811,13 @@ def cmd_sd_add(k9: K9Game, args) -> None:
                 show = progress_bar("verify")
                 remaining, offset = len(data), 0
                 for cluster in vol.chain(entry.cluster):
-                    for sector in range(vol.spc):
-                        if remaining == 0:
-                            break
+                    count = min(vol.spc, (remaining + 511) // 512)
+                    if not count:
+                        break
+                    lbas = [vol.cluster_lba(cluster) + sector for sector in range(count)]
+                    for block in k9.sd_read_blocks(lbas):
                         n = min(512, remaining)
-                        if k9.sd_read(vol.cluster_lba(cluster) + sector)[:n] != data[offset:offset + n]:
+                        if block[:n] != data[offset:offset + n]:
                             raise K9Error(f"verification failed: {path.name}, offset {offset}")
                         remaining -= n; offset += n
                         show(offset, len(data))

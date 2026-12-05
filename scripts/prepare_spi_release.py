@@ -44,6 +44,8 @@ def main():
     p.add_argument('--source',type=Path,required=True,help='Build directory containing nes/gb/gba and per-core build logs')
     p.add_argument('--name',required=True)
     p.add_argument('--activate',action='store_true')
+    p.add_argument('--gateway-evidence',type=Path,
+                   help='New ESP acceptance directory when reusing audited FPGA builds')
     a=p.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}',a.name):p.error('Use a simple release name')
     source=a.source.resolve();out=ROOT/'build/releases'/a.name
@@ -92,7 +94,7 @@ def main():
     source_files=list((ROOT/'rtl').rglob('*.sv'))+list((ROOT/'firmware/esp32_pad').rglob('*'))
     source_files += [ROOT/'constraints/k9nes.xdc',ROOT/'host/k9serial.py',ROOT/'host/k9game.py']
     acceptance['source_sha256']={p.relative_to(ROOT).as_posix():sha(p) for p in source_files if p.is_file()}
-    for name in ['docs/SPI_GATEWAY.md','docs/WIRELESS_PAD.md','docs/SPI_GATEWAY_20261205.md']:
+    for name in ['docs/SPI_GATEWAY.md','docs/WIRELESS_PAD.md','docs/SPI_GATEWAY_20261205.md','docs/USB_SPEED_20261205.md']:
         if (ROOT/name).is_file():shutil.copy2(ROOT/name,out/Path(name).name)
     for label,d in [('Bluepad32',ROOT/'build/deps/bluepad32'),('BTstack',ROOT/'build/deps/bluepad32/external/btstack')]:
         for license in d.glob('LICENSE*'):
@@ -119,12 +121,25 @@ def main():
                 for s in data['slots']) for image in manifest['images'])
     final_test=source/'final_hardware_acceptance.json'
     acceptance['hardware_tested']=acceptance.get('flash_deployment_matches',False) and final_test.is_file() and bool(json.loads(final_test.read_text()).get('passed'))
+    if a.gateway_evidence:
+        gateway_dir=a.gateway_evidence.resolve()
+        gateway_test=json.loads((gateway_dir/'final_acceptance.json').read_text())
+        if gateway_test.get('app_sha256')!=sha(esp/'k9_wireless_pad.bin') or not gateway_test.get('passed'):
+            raise ValueError('Gateway hardware evidence does not match the packaged ESP app')
+        for src in gateway_dir.iterdir():
+            if src.is_file() and src.suffix in ('.json','.log','.py'):
+                dest=out/'evidence'/'usb_speed'/src.name
+                dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(src,dest)
+                acceptance['evidence']['usb_speed/'+src.name]=sha(dest)
+        acceptance['inherited_fpga_hardware_tested']=acceptance['hardware_tested']
+        acceptance['gateway_hardware_tested']=True
+        acceptance['hardware_tested']=acceptance['inherited_fpga_hardware_tested'] and gateway_test['passed']
     acceptance['phone_tested']=False
     acceptance['full_acceptance']=False
     acceptance['note']='Hardware-tested scope is recorded in evidence; phone and two physical BLE controllers require separate acceptance.'
     (out/'firmware_release.json').write_text(json.dumps(manifest,indent=2)+'\n')
     (out/'acceptance.json').write_text(json.dumps(acceptance,indent=2)+'\n')
-    firmware.load_release(out/'firmware_release.json')
+    firmware.load_release(out/'firmware_release.json', root=ROOT)
     if a.activate:
         shutil.copy2(firmware.MANIFEST,out/'previous_firmware_release.json')
         temporary=firmware.MANIFEST.with_suffix('.json.tmp')

@@ -1,6 +1,6 @@
 # ESP32-C3 → SPI → K9G
 
-ESP32-C3 firmware 2.0 replaces the FPGA Ethernet and UART gamepad front ends.
+ESP32-C3 firmware 2.3 replaces the FPGA Ethernet and UART gamepad front ends.
 The FPGA keeps the existing K9G command parser, SD/FAT safeguards, game cores,
 four-way GBA cache and original-rate GBA pacing. The 200 MHz Ethernet IDELAY
 reference MMCM is removed; SPI uses the existing SDRAM/system clock.
@@ -26,14 +26,15 @@ increase SPI frequency without revisiting both sampling and MISO timing.
 ## Usage
 
 Phone: join **K9-Gamepad**, password **k9gamepad**, open `http://192.168.4.1/`.
-No internet is required. The first page controls player 1, including L/R and
-menu/return. Multitouch, pointer cancellation, blur and visibility changes
+No internet is required. Web pages and BLE controllers share two player seats,
+assigned in connection order. Each page displays its actual player number,
+or waits for a vacant seat. Multitouch, pointer cancellation, blur and visibility changes
 release keys. WebSocket heartbeats run every 100 ms; each client expires after
 350 ms. Up to four web sessions have independent source state.
 
 Bluetooth: put a compatible **BLE** controller into pairing mode. Existing
-Bluepad32 bonding keys are retained. The first two accepted gamepads occupy
-independent seats; player 2 does not move when player 1 disconnects. NES uses
+Bluepad32 bonding keys are retained. BLE devices use the same seat allocator
+as web pages; player 2 does not move when player 1 disconnects. NES uses
 both seats; GB/GBC/GBA use player 1. ESP32-C3 has no Bluetooth Classic, so this
 does not add support for controllers that require Classic. Share, or View+Menu
 held for 0.5 seconds, requests the existing K9G menu command.
@@ -102,10 +103,14 @@ empty payload queries gateway diagnostics; type 4 returns JSON (heap, link
 counters, AP station count). Type 5 reports a transport error. These diagnostic
 types do not define new FPGA business commands. The ESP retains recent USB
 responses for retransmission with the same sequence and request CRC.
+Type 6 echoes up to 1472 bytes for USB-only throughput diagnostics; it never
+accesses FPGA or SD. The host limits request distance, including missing earlier
+replies, to four so retries remain inside the eight-entry ESP replay cache.
 
 ## Input scheduling
 
-BLE, USB and each web session update independent ESP source states. One SPI
+Each BLE device and web session owns an independent source and shares a two-seat
+allocator. USB debugging can address both players but never claims a seat. One SPI
 worker merges both players, neutralizes opposite directions, and sends existing
 CMD_PAD commands on changes and at roughly 60 Hz. USB PAD updates its source,
 rather than overwriting BLE/web state. Source expiry clears only that source.
@@ -142,6 +147,23 @@ backups, resource changes and limits: [dated acceptance](SPI_GATEWAY_20261205.md
 SoftAP association required reducing Bluepad32 passive BLE scanning from
 continuous 30/30 ms to 100 ms interval / 15 ms window. This leaves RF time for
 WPA association; two physical BLE controllers still require field acceptance.
-Measured USB SD writes: 124.9 KiB/s; pipelined reads: 161.9 KiB/s. A 32 MiB
-write alone takes about 4.4 minutes; readback verification adds about 3.4 minutes.
+Current sustained USB SD writes: 201.3 KiB/s; reads: 271.7 KiB/s. Estimated
+32 MiB write plus verification is about 4.7 minutes, excluding FAT overhead.
+The older GUI verified serially; it now uses the read pipeline too.
+See [speed and two-player acceptance](USB_SPEED_20261205.md) for measurements,
+the Windows COM reconfiguration fix, and the remaining single-sector SD bottleneck.
 The physical SD bus and GBA cache/pacing were not changed by this migration.
+
+## Standalone desktop and landscape pad (2.3.0)
+
+Distribute the complete `K9GameCenter-Windows.zip` from `build/game_center`.
+No Python, Vivado or project checkout is required for an already provisioned SPI board.
+The Flash dialog accepts a local BIT/BIN and an explicit core slot, or a portable
+three-core JSON manifest whose paths are relative to its directory. Single-image
+updates validate XC7A50T IDCODE, preserve the slot tail, back up and read back the
+entire slot; reboot separately. Backups use the user's LocalAppData/K9GameCenter.
+
+The web pad fits a fixed landscape canvas. Portrait screens rotate the canvas;
+scrolling is disabled. A circular draggable stick supports diagonals and returns
+on release, cancellation or loss of focus. The fullscreen button requests landscape
+orientation where the browser supports it; layout does not depend on that API.

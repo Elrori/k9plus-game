@@ -11,13 +11,15 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import os
+import sys
 import time
 import uuid
 
 import k9game as k
 
-ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / 'host/firmware_release.json'
+ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / ('firmware/firmware_release.json' if getattr(sys, 'frozen', False) else 'host/firmware_release.json')
 SLOT_BYTES = 0x400000
 ERASE_BYTES = 0x10000
 SYNC = bytes.fromhex('aa995566')
@@ -28,7 +30,9 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def load_release(manifest=MANIFEST, root=ROOT):
+def load_release(manifest=MANIFEST, root=None):
+    if root is None:
+        root = ROOT if Path(manifest).resolve() == MANIFEST.resolve() and not getattr(sys, 'frozen', False) else Path(manifest).resolve().parent
     record = json.loads(Path(manifest).read_text(encoding='utf-8'))
     if record.get('board') != 'K9+ XC7A50T-FGG484 + XI050CD' or record.get('flash_jedec') != 'c22018':
         raise ValueError('Unsupported board or Flash in release manifest')
@@ -59,6 +63,70 @@ def load_release(manifest=MANIFEST, root=ROOT):
     if set(images) != set(k.SLOTS):
         raise ValueError('Release must contain NES, GB/GBC and GBA')
     return record, images
+
+
+def deployment_directory():
+    return Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'K9GameCenter' / 'firmware_backups' / (datetime.now().strftime('%Y%m%d_%H%M%S_') + uuid.uuid4().hex[:6])
+
+
+def load_image(path, slot):
+    """Load a user-selected XC7A50T BIT/BIN for one explicitly selected slot."""
+    path = Path(path).resolve()
+    if slot not in k.SLOTS or path.suffix.lower() not in ('.bit', '.bin'):
+        raise ValueError('请选择 NES、GB/GBC 或 GBA 槽，以及 .bit/.bin 文件')
+    raw = path.read_bytes(); data = raw
+    if path.suffix.lower() == '.bit':
+        try:
+            n = int.from_bytes(raw[:2], 'big'); pos = 2+n
+            if raw[pos:pos+3] != b'\x00\x01a': raise ValueError()
+            pos += 2; fields = {}
+            while raw[pos:pos+1] != b'e':
+                tag = raw[pos:pos+1]; size = int.from_bytes(raw[pos+1:pos+3], 'big')
+                if tag not in (b'a', b'b', b'c', b'd') or not size: raise ValueError()
+                fields[tag] = raw[pos+3:pos+3+size]; pos += 3+size
+            size = int.from_bytes(raw[pos+1:pos+5], 'big'); data = raw[pos+5:]
+            if len(data) != size or fields.get(b'b', b'').rstrip(b'\x00') != b'7a50tfgg484': raise ValueError()
+        except (IndexError, ValueError):
+            raise ValueError('BIT 头无效、文件被截断或 FPGA 型号不是 XC7A50T-FGG484') from None
+    erased = (len(data)+ERASE_BYTES-1)//ERASE_BYTES*ERASE_BYTES
+    if not 0x10000 <= len(data) <= 0x280000 or SYNC not in data[:512]:
+        raise ValueError('固件大小或同步头无效；请提供未压缩的 K9+ BIT/BIN')
+    # IDCODE write must precede configuration frame data. Ignore silicon revision.
+    pos = data.index(SYNC)+4; found = False
+    while pos+4 <= len(data):
+        word = int.from_bytes(data[pos:pos+4], 'big'); pos += 4
+        if word in (0xffffffff, 0x20000000): continue
+        kind, op = word >> 29, (word >> 27) & 3
+        if kind != 1: break
+        count, reg = word & 0x7ff, (word >> 13) & 0x3fff
+        if pos+count*4 > len(data): break
+        if op == 2 and reg == 12 and count == 1:
+            found = int.from_bytes(data[pos:pos+4], 'big') & 0x0fffffff == 0x0362c093
+            break
+        pos += count*4
+    if not found: raise ValueError('固件 IDCODE 不是 XC7A50T，拒绝烧录')
+    return dict(slot=slot, address=k.SLOTS[slot], bin_data=data, erased_bytes=erased,
+                source=str(path), source_sha256=sha(raw), bin_sha256=sha(data))
+
+
+def deploy_file(board, path, slot, expected_sha, progress=lambda *a: None, log=print, output=None):
+    image = load_image(path, slot)
+    if image['source_sha256'] != expected_sha:
+        raise ValueError('所选文件在确认后发生变化，请重新选择')
+    require_safe_menu(board); flash_id(board); board.pad(0)
+    out = Path(output) if output else deployment_directory(); out.mkdir(parents=True, exist_ok=False)
+    report = dict(completed=False, source=image['source'], source_sha256=expected_sha, slot=slot)
+    try:
+        log(f'备份目录：{out}')
+        before = read_flash(board, image['address'], SLOT_BYTES, progress, f'{slot} 备份')
+        (out / f'{slot}_before.bin').write_bytes(before)
+        report['backup_sha256'] = sha(before)
+        report['write'] = write_slot(board, image, before, progress)
+        report['completed'] = True
+        log(f'{slot.upper()} 固化和全槽回读完成；重新启动后使用新固件')
+        return out
+    finally:
+        (out / 'report.json').write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding='utf-8')
 
 
 def read_flash(board, address, size, progress=lambda *a: None, label='backup'):
@@ -236,7 +304,7 @@ def deploy(board, bootstrap=False, vivado=DEFAULT_VIVADO, progress=lambda *a: No
            log=print, manifest=MANIFEST, output=None):
     """Caller owns the only socket. Call only after explicit confirmation."""
     release, images = load_release(manifest)
-    out = Path(output) if output else ROOT / 'build/firmware_deploy' / (datetime.now().strftime('%Y%m%d_%H%M%S_') + uuid.uuid4().hex[:6])
+    out = Path(output) if output else deployment_directory()
     out.mkdir(parents=True, exist_ok=False)
     report = dict(release=release['name'], completed=False, backups=[], slots=[], boots=[])
     log_file = (out / 'deploy.log').open('x', encoding='utf-8')
